@@ -7,12 +7,11 @@ import { cn } from '@/lib/utils';
 import { useAuth } from '../contexts/AuthContext';
 import { useCurrentSession } from '../contexts/CurrentSessionContext';
 import SEO from '@/components/SEO';
-import { leaveLobby, deleteLobby, subscribeToLobby, joinLobby, startLobby, joinTeam, leaveTeam, swapPlayerTeam, areTeamsEven, randomizeTeams, updateLobbySettings } from '../firebase/lobbyService';
+import { leaveLobby, deleteLobby, subscribeToLobby, joinLobby, startLobby, joinTeam, leaveTeam, swapPlayerTeam, areTeamsEven, randomizeTeams, updateLobbySettings, manageLobbyBot } from '../firebase/lobbyService';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import type { Lobby } from '../firebase/lobbyService';
-import { useUsers } from '../hooks/useUsername';
+import type { Lobby, LobbyBotChange } from '../firebase/lobbyService';
+import { usePlayers } from '../hooks/usePlayers';
 import { useRetry } from '../hooks/useRetry';
-import { getUserColorHex } from '../utils/userColors';
 import { colors } from '../utils/colors';
 import {
   logPageView, logLobbyLeft, logLobbyDeleted, logGameStarted,
@@ -41,6 +40,8 @@ const LobbyPage: React.FC = () => {
   const [isEditingName, setIsEditingName] = useState(false);
   const [newLobbyName, setNewLobbyName] = useState('');
   const [savingName, setSavingName] = useState(false);
+  const [pendingBotChange, setPendingBotChange] = useState<LobbyBotChange | null>(null);
+  const [botError, setBotError] = useState('');
   // Team changes are shown the moment they're clicked, before the server confirms them, and rolled
   // back if it refuses. Each override is dropped once the lobby update reflects it (or, once
   // confirmed, at the next lobby update), so the screen can never drift from the real lobby.
@@ -256,6 +257,19 @@ const LobbyPage: React.FC = () => {
     }
   };
 
+  const handleBotChange = async (change: LobbyBotChange) => {
+    if (!lobby || lobby.status !== 'waiting' || lobby.createdBy !== user?.uid || pendingBotChange) return;
+    setBotError('');
+    setPendingBotChange(change);
+    try {
+      await manageLobbyBot(lobby, change);
+    } catch (error) {
+      setBotError(error instanceof Error ? error.message : 'Could not update the bot. Please try again.');
+    } finally {
+      setPendingBotChange(null);
+    }
+  };
+
   // The host renames the lobby the same way users rename themselves: click the name or the pencil
   const startEditingLobbyName = () => {
     setNewLobbyName(lobby?.name ?? '');
@@ -359,10 +373,7 @@ const LobbyPage: React.FC = () => {
     return lobby.players.filter(playerId => lobby.teams[playerId] === null);
   };
 
-  const usersData = useUsers(lobby?.players || []);
-
-  const getUsername = (playerId: string) => usersData.get(playerId)?.username || `Player ${playerId.slice(0, 8)}`;
-  const getUserColor = (playerId: string) => getUserColorHex(usersData.get(playerId)?.color || 'slate');
+  const { getUsername, getUserColor } = usePlayers(lobby?.players ?? [], lobby?.bots);
 
   if (loading) {
     return (
@@ -392,8 +403,6 @@ const LobbyPage: React.FC = () => {
     );
   }
 
-  const team0Players = getTeamPlayers(0);
-  const team1Players = getTeamPlayers(1);
   const unassignedPlayers = getUnassignedPlayers();
   const teamsEven = areTeamsEven(shownLobby ?? lobby);
   const isHost = lobby.createdBy === user?.uid;
@@ -528,33 +537,29 @@ const LobbyPage: React.FC = () => {
                 {/* Teams */}
                 {lobby.status === 'waiting' && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-3">
-                    <TeamPanel
-                      team={0}
-                      teamPlayers={team0Players}
-                      lobby={shownLobby ?? lobby}
-                      userId={user?.uid}
-                      userTeam={userTeam}
-                      isHost={isHost}
-                      isInThisLobby={!!isInThisLobby}
-                      onJoinTeam={handleJoinTeam}
-                      onSwapTeam={handleSwapTeam}
-                      getUsername={getUsername}
-                      getUserColor={getUserColor}
-                    />
-                    <TeamPanel
-                      team={1}
-                      teamPlayers={team1Players}
-                      lobby={shownLobby ?? lobby}
-                      userId={user?.uid}
-                      userTeam={userTeam}
-                      isHost={isHost}
-                      isInThisLobby={!!isInThisLobby}
-                      onJoinTeam={handleJoinTeam}
-                      onSwapTeam={handleSwapTeam}
-                      getUsername={getUsername}
-                      getUserColor={getUserColor}
-                    />
+                    {([0, 1] as const).map(team => (
+                      <TeamPanel
+                        key={team}
+                        team={team}
+                        teamPlayers={getTeamPlayers(team)}
+                        lobby={shownLobby ?? lobby}
+                        userId={user?.uid}
+                        userTeam={userTeam}
+                        isHost={isHost}
+                        isInThisLobby={!!isInThisLobby}
+                        onJoinTeam={handleJoinTeam}
+                        onSwapTeam={handleSwapTeam}
+                        onBotChange={handleBotChange}
+                        pendingBotChange={pendingBotChange}
+                        getUsername={getUsername}
+                        getUserColor={getUserColor}
+                      />
+                    ))}
                   </div>
+                )}
+
+                {botError && isHost && lobby.status === 'waiting' && (
+                  <p role="alert" className="text-center text-sm text-destructive">{botError}</p>
                 )}
 
                 {/* Unassigned Players */}
@@ -592,7 +597,8 @@ const LobbyPage: React.FC = () => {
                       {isInThisLobby && userTeam !== null && (
                         <button
                           onClick={handleLeaveTeam}
-                          className="px-4 py-2 text-sm text-white font-medium transition-colors rounded hover:opacity-90"
+                          disabled={!!pendingBotChange}
+                          className="px-4 py-2 text-sm text-white font-medium transition-colors rounded hover:opacity-90 disabled:opacity-60"
                           style={{ backgroundColor: colors.grayMedium }}
                         >
                           Leave Team
@@ -799,6 +805,7 @@ const LobbyPage: React.FC = () => {
                     isWaiting={lobby.status === 'waiting'}
                     isPlaying={lobby.status === 'playing'}
                     teamsEven={teamsEven}
+                    updatingBots={!!pendingBotChange}
                     playerCount={lobby.players.length}
                     copied={copied}
                     gameId={gameId || ''}

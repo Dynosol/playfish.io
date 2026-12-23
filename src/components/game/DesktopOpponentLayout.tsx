@@ -1,5 +1,5 @@
 import React from 'react';
-import { User } from 'lucide-react';
+import PlayerIcon from './PlayerIcon';
 import { cn } from "@/lib/utils";
 import OpponentHandVisual from './OpponentHandVisual';
 import { getHandCount, type Game } from '@/firebase/gameService';
@@ -80,7 +80,7 @@ const DesktopOpponentLayout: React.FC<DesktopOpponentLayoutProps> = ({
               )}
               style={{ borderColor: teamColor }}
             >
-              <User className="h-12 w-12 text-muted-foreground" />
+              <PlayerIcon bot={game.bots?.[playerId]} className="h-12 w-12 text-muted-foreground" />
             </div>
             <div className="mt-2 text-center space-y-1">
               <div className="text-sm font-semibold" style={{ color: getUserColor(playerId) }}>
@@ -105,7 +105,7 @@ const DesktopOpponentLayout: React.FC<DesktopOpponentLayoutProps> = ({
             )}
             style={{ borderColor: myTeamColor }}
           >
-            <User className="h-12 w-12 text-muted-foreground" />
+            <PlayerIcon className="h-12 w-12 text-muted-foreground" />
           </div>
           <div className="mt-2 text-center space-y-1">
             <div className="text-sm font-semibold" style={{ color: getUserColor(userId) }}>

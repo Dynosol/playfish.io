@@ -1,10 +1,12 @@
 import React from 'react';
 import { Button } from "@/components/ui/button";
-import { User } from 'lucide-react';
+import type { BotRoster } from '@/types/bots';
+import PlayerIcon from './PlayerIcon';
 import { cn } from "@/lib/utils";
 
 interface SelectOpponentDialogProps {
   opponents: string[];
+  bots?: BotRoster;
   teams: { [playerId: string]: 0 | 1 };
   handCounts: { [playerId: string]: number };
   onSelectOpponent: (playerId: string) => void;
@@ -15,6 +17,7 @@ interface SelectOpponentDialogProps {
 
 const SelectOpponentDialog: React.FC<SelectOpponentDialogProps> = ({
   opponents,
+  bots,
   teams,
   handCounts,
   onSelectOpponent,
@@ -58,7 +61,7 @@ const SelectOpponentDialog: React.FC<SelectOpponentDialogProps> = ({
                   className="w-10 h-10 rounded-full bg-muted flex items-center justify-center shrink-0"
                   style={{ borderColor: teamColor }}
                 >
-                  <User className="h-5 w-5 text-muted-foreground" />
+                  <PlayerIcon bot={bots?.[playerId]} className="h-5 w-5 text-muted-foreground" />
                 </div>
 
                 {/* Info */}

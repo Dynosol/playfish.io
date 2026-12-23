@@ -4,12 +4,13 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "firebase emulators:exec --only auth,firestore --project demo-fish \"node scripts/dev.mjs\"",
+    "dev:live": "vite --mode live --strictPort",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
     "emulators": "firebase emulators:start --only firestore",
-    "dev:worker": "wrangler dev --ip 127.0.0.1 --port 8787 --var FIRESTORE_EMULATOR_HOST:127.0.0.1:8080",
+    "dev:worker": "wrangler dev --ip 127.0.0.1 --port 8787 --var FIRESTORE_EMULATOR_HOST:127.0.0.1:8320",
     "deploy": "pnpm run build && wrangler deploy"
   },
   "dependencies": {

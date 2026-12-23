@@ -34,7 +34,8 @@
     { "name": "RATE_LIMIT_10", "namespace_id": "1010", "simple": { "limit": 10, "period": 60 } },
     { "name": "RATE_LIMIT_20", "namespace_id": "1020", "simple": { "limit": 20, "period": 60 } },
     { "name": "RATE_LIMIT_30", "namespace_id": "1030", "simple": { "limit": 30, "period": 60 } },
-    { "name": "RATE_LIMIT_50", "namespace_id": "1050", "simple": { "limit": 50, "period": 60 } }
+    { "name": "RATE_LIMIT_50", "namespace_id": "1050", "simple": { "limit": 50, "period": 60 } },
+    { "name": "RATE_LIMIT_120", "namespace_id": "1120", "simple": { "limit": 120, "period": 60 } }
   ],
   // Run the API near its database (Firestore, in the US) rather than at the visitor's nearest edge:
   // each call makes several Firestore round trips. Static assets are unaffected.

@@ -52,10 +52,12 @@ export type GameEventType = keyof typeof GAME_EVENT_TYPES;
 //   G actor gameId   game started     M gameId      rematch by vote
 //   K actor          everyone sent back to the lobby       Y actor   lobby deleted
 //   R actor name     lobby renamed (the new name is the rest of the entry)
+//   B actor bot team slot level:name  bot added       D actor bot  bot removed
+//   L actor bot level                bot difficulty changed
 export const LOBBY_EVENT_TYPES = {
   N: 'created', J: 'joined', Q: 'left', H: 'hostChanged', T: 'team', W: 'hostMovedPlayer',
   Z: 'randomizedTeams', O: 'setting', G: 'gameStarted', M: 'rematch', K: 'returnedToLobby', Y: 'deleted',
-  R: 'renamed'
+  R: 'renamed', B: 'botAdded', D: 'botRemoved', L: 'botLevelChanged'
 } as const;
 export type LobbyEventType = keyof typeof LOBBY_EVENT_TYPES;
 
@@ -166,6 +168,12 @@ export const decodeLobbyLog = (log: string[], t0: number, logUsers: string[]): D
       case 'G': return { ...base, by: u0, gameId: payload.slice(2) };
       case 'M': return { ...base, gameId: payload };
       case 'R': return { ...base, by: u0, name: payload.slice(2) };
+      case 'B': {
+        const [level, name] = payload.slice(6).split(':');
+        return { ...base, by: u0, botId: user(payload.slice(2, 4)), team: Number(payload[4]), slot: Number(payload[5]), level, name };
+      }
+      case 'D': return { ...base, by: u0, botId: user(payload.slice(2, 4)) };
+      case 'L': return { ...base, by: u0, botId: user(payload.slice(2, 4)), level: payload.slice(4) };
       default: return { ...base, raw: entry };
     }
   });

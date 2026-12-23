@@ -21,6 +21,14 @@ Built with React, TypeScript, Vite, Tailwind and shadcn/ui on the frontend. The 
 | `functions/scripts/export-logs.js` | Exports every stored game, lobby, chat message and user as JSON Lines for analysis |
 | `firestore.rules` | Who can read what (hands are private to their holder; everything is written by the server) |
 
+## Playing with bots
+
+As host, join a team and click the robot beside an empty seat. Each bot gets a random name and starts on Medium. Use the dropdown to choose Easy, Medium, Hard or Expert for that seat. Click × to free the seat. One person can play with three, five or seven bots. Bots stay for rematches and never need to vote.
+
+The Worker runs the policies in `functions/src/bots/`. Easy follows public transfers and varies its asks. Medium prioritizes sets close to completion. Hard also uses hand sizes and half-suit constraints to infer who holds each card. Expert compares candidate plays across sampled deals. Each policy sees just its own hand, public counts, actions, scores and rules. Bots respond to challenges but do not initiate them.
+
+A seated browser requests one decision at a time. The server chooses the actor, checks the game log length and executes the move in a transaction. Other players' tabs can take over if the first tab sleeps. If everyone closes the game, bot play waits until a player returns.
+
 ## Rules
 
 ### The Deck
@@ -72,29 +80,17 @@ Hosts can turn on a few variants in the lobby: **challenges** (make the other te
 
 ## Development
 
-Requires Node 22+ and pnpm. The Firestore emulator and the tests also need the Firebase CLI and a recent Java (firebase-tools 16 requires Java 25+).
+Use Node 22.19+ or a current Node LTS, pnpm, the Firebase CLI and a JDK compatible with that CLI. Install dependencies once with `pnpm install` and `pnpm --dir functions install`.
 
 ```bash
-pnpm install
-pnpm --dir functions install
-cp .env.example .env    # fill in your Firebase project's web config
-
-pnpm dev                # website on http://localhost:5173
-pnpm build              # type-check and build the site into dist/
-pnpm lint
+pnpm run dev
 ```
 
-With `VITE_USE_EMULATOR=false` (the default), the local site uses the live game server and database: `pnpm dev` proxies `/api` to https://playfish.io, so lobbies you create are real.
+Open [localhost:5173](http://localhost:5173) and create a new lobby. One terminal runs Vite, the game Worker, Firebase Auth and Firestore. The local demo uses throwaway data and needs no `.env` or cloud credentials. Ctrl+C stops all four services and clears local games. If a port is occupied, stop the previous session before restarting.
 
-For a fully local setup with throwaway data, set `VITE_USE_EMULATOR=true` in `.env` and run each of these in its own terminal:
+`firebase emulators:exec` reads the emulator ports from `firebase.json` and passes them to `scripts/dev.mjs`. The script waits for Wrangler to start the Worker on an available loopback port and points Vite's `/api` proxy there. The browser and Worker share the same local project. Local games skip analytics.
 
-```bash
-pnpm emulators          # Firestore emulator on :8080
-pnpm dev:worker         # game server (worker/) on :8787, using the emulator
-pnpm dev                # website; /api now goes to the local game server
-```
-
-`API_PROXY_TARGET` in `.env` overrides where `/api` goes. The local game server can also use the real database with a service account key in `.dev.vars` (`FIREBASE_SERVICE_ACCOUNT=<key JSON>`, run `pnpm exec wrangler dev`). Never commit `.dev.vars` or a key file.
+For an explicit connection to the deployed server, copy `.env.example` to `.env`, fill in the Firebase web settings and run `pnpm run dev:live`. This uses real lobbies and the deployed API. A new server feature will only work there after deployment. `pnpm build` uses the production web settings and writes the site to `dist/`.
 
 ### Tests
 

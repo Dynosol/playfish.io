@@ -19,6 +19,7 @@ export {
 } from './handlers/user';
 
 export {
+  manageLobbyBot,
   createLobby,
   joinLobby,
   leaveLobby,
@@ -34,6 +35,7 @@ export {
 } from './handlers/lobby';
 
 export {
+  advanceBot,
   askForCard,
   passTurnToTeammate,
   startDeclaration,

@@ -1,5 +1,5 @@
 import type { Analytics } from 'firebase/analytics';
-import { app } from './config';
+import { app, useEmulator } from './config';
 
 type AnalyticsModule = typeof import('firebase/analytics');
 type AnalyticsCall = (analytics: Analytics, sdk: AnalyticsModule) => void;
@@ -7,7 +7,7 @@ type AnalyticsCall = (analytics: Analytics, sdk: AnalyticsModule) => void;
 // Analytics is loaded lazily once the page is idle so it never competes with the game's own
 // startup (auth, Firestore). Calls made before it's ready are queued and replayed.
 let ready: { analytics: Analytics; sdk: AnalyticsModule } | null = null;
-let unavailable = false;
+let unavailable = useEmulator;
 const pending: AnalyticsCall[] = [];
 const MAX_PENDING = 100;
 
@@ -28,7 +28,7 @@ const loadAnalytics = async () => {
   }
 };
 
-if (typeof window !== 'undefined') {
+if (!useEmulator && typeof window !== 'undefined') {
   const whenIdle = window.requestIdleCallback ?? ((callback: () => void) => window.setTimeout(callback, 2000));
   whenIdle(() => { void loadAnalytics(); });
 }

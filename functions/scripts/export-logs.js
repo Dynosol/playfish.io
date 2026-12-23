@@ -64,6 +64,7 @@ const exportGames = async () => {
         lobbyUuid: game.lobbyUuid,
         players: game.players,
         teams: game.teams,
+        bots: game.bots || {}, // distinguish bot decisions from human play
         options: {
           challengeMode: !!game.challengeMode, bluffQuestions: !!game.bluffQuestions,
           declarationMode: game.declarationMode || 'own-turn', harshDeclarations: game.harshDeclarations !== false,
@@ -102,6 +103,7 @@ const exportLobbies = async () => {
         createdAt: toMs(lobby.createdAt),
         deletedAt: toMs(lobby.deletedAt),
         players: lobby.players,
+        bots: lobby.bots || {},
         host: lobby.createdBy,
         historicalScores: lobby.historicalScores,
         events: Array.isArray(lobby.log) ? decodeLobbyLog(lobby.log, t0, lobby.logUsers || []) : []

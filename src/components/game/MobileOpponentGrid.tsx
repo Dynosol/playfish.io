@@ -1,11 +1,13 @@
 import React from 'react';
-import { User } from 'lucide-react';
+import type { BotRoster } from '@/types/bots';
+import PlayerIcon from './PlayerIcon';
 import { cn } from '@/lib/utils';
 
 interface MobileOpponentGridProps {
   opponents: string[];
   allOtherPlayers: string[];
   currentTurn: string;
+  bots?: BotRoster;
   teams: { [playerId: string]: 0 | 1 };
   handCounts: { [playerId: string]: number };
   isMyTurn: boolean;
@@ -20,6 +22,7 @@ export const MobileOpponentGrid: React.FC<MobileOpponentGridProps> = ({
   opponents,
   allOtherPlayers,
   currentTurn,
+  bots,
   teams,
   handCounts,
   isMyTurn,
@@ -52,7 +55,7 @@ export const MobileOpponentGrid: React.FC<MobileOpponentGridProps> = ({
             )}
             style={isMeCurrentTurn ? { '--tw-ring-color': myTeam === 0 ? '#ef4444' : '#3b82f6' } as React.CSSProperties : undefined}
           >
-            <User className="h-5 w-5 text-muted-foreground" />
+            <PlayerIcon className="h-5 w-5 text-muted-foreground" />
           </div>
 
           {/* Info */}
@@ -99,7 +102,7 @@ export const MobileOpponentGrid: React.FC<MobileOpponentGridProps> = ({
               )}
               style={isCurrentTurn ? { '--tw-ring-color': teams[playerId] === 0 ? '#ef4444' : '#3b82f6' } as React.CSSProperties : undefined}
             >
-              <User className="h-5 w-5 text-muted-foreground" />
+              <PlayerIcon bot={bots?.[playerId]} className="h-5 w-5 text-muted-foreground" />
             </div>
 
             {/* Info */}

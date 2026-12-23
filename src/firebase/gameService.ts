@@ -1,3 +1,4 @@
+import type { BotRoster } from '@/types/bots';
 import {
   doc,
   onSnapshot,
@@ -72,6 +73,8 @@ export interface ChallengePhase {
 }
 
 export interface Game {
+  bots?: BotRoster;
+  log?: string[];
   id: string;
   uuid: string; // Unique game identifier (persists in historical collections)
   lobbyUuid: string; // Reference to the lobby's UUID

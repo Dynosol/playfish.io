@@ -133,7 +133,7 @@ const LobbyListTable: React.FC<LobbyListTableProps> = ({
                             onClick={() => onReturnToGame(lobby.id)}
                             disabled={isReturning}
                           >
-                            {isReturning ? '...' : 'Return'}
+                            {isReturning ? '...' : 'Rejoin'}
                           </Button>
                         ) : (
                           <Button

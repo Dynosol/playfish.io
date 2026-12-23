@@ -42,8 +42,8 @@ import {
 import type { Game } from '../firebase/gameService';
 import type { Lobby } from '../firebase/lobbyService';
 import ChatBox from '../components/ChatBox';
-import { useUsers } from '../hooks/useUsername';
-import { getUserColorHex } from '../utils/userColors';
+import { usePlayers } from '../hooks/usePlayers';
+import { useBotTurns } from '../hooks/useBotTurns';
 import { useBreakpoint } from '../hooks/useBreakpoint';
 import { sortCards, getNextSortMethod, getSortMethodLabel, type SortMethod } from '../utils/cardSorting';
 import { useCardDrag, type CardDimensions } from '../hooks/useCardDrag';
@@ -226,6 +226,7 @@ const GamePage: React.FC = () => {
   // The lobby points at a game doc that no longer exists (left behind by an older version)
   const gameIsMissing = !!onGoingGameId && gameSnapshot?.id === onGoingGameId && gameSnapshot.missing;
   const isLobbyMember = !!user && !!lobby?.players.includes(user.uid);
+  useBotTurns(isLobbyMember && game?.id === onGoingGameId ? game : null, uid);
 
   // Leave the game page when there's no game to show
   useEffect(() => {
@@ -327,11 +328,7 @@ const GamePage: React.FC = () => {
     return () => clearInterval(interval);
   }, [challengeStartedAt, currentGameDocId, isPlayer, isInDeclarePhase]);
 
-  const playersArray = useMemo(() => game?.players || [], [game?.players]);
-  const usersData = useUsers(playersArray);
-
-  const getUsername = (playerId: string) => usersData.get(playerId)?.username || `Player ${playerId.slice(0, 8)}`;
-  const getUserColor = (playerId: string) => getUserColorHex(usersData.get(playerId)?.color || 'slate');
+  const { getUsername, getUserColor } = usePlayers(game?.players ?? [], game?.bots);
 
   const handCounts = useMemo(() => (game ? getHandCounts(game) : {}), [game]);
   const isMyTurn = (!!user && isPlayer && game?.currentTurn === user.uid) || false;
@@ -436,7 +433,7 @@ const GamePage: React.FC = () => {
   const winningTeam = game.gameOver?.winner ?? null; // null = tie
   const isHost = lobby.createdBy === user.uid;
   // Rematches are played by whoever is in the lobby now, so count their votes
-  const nonHostPlayers = lobby.players.filter(p => p !== lobby.createdBy);
+  const nonHostPlayers = lobby.players.filter(p => p !== lobby.createdBy && !game.bots?.[p]);
   const replayVoteCount = game.replayVotes?.filter(v => nonHostPlayers.includes(v)).length || 0;
   const hasVotedForReplay = game.replayVotes?.includes(user.uid) || false;
 
@@ -790,6 +787,7 @@ const GamePage: React.FC = () => {
                     opponents={opponents}
                     allOtherPlayers={allOtherPlayers}
                     currentTurn={game.currentTurn}
+                    bots={game.bots}
                     teams={game.teams}
                     handCounts={handCounts}
                     isMyTurn={isMyTurn}
@@ -977,6 +975,7 @@ const GamePage: React.FC = () => {
       {game && isMyTurn && !isInDeclarePhase && showSelectOpponent && !selectedOpponent && (
         <SelectOpponentDialog
           opponents={opponents}
+          bots={game.bots}
           teams={game.teams}
           handCounts={handCounts}
           onSelectOpponent={(playerId) => {
@@ -994,6 +993,7 @@ const GamePage: React.FC = () => {
         <SelectTeammateDialog
           teammates={passTurnCandidates}
           passToOpponent={passToOpponent}
+          bots={game.bots}
           teams={game.teams}
           handCounts={handCounts}
           onSelectTeammate={handlePassTurnToTeammate}

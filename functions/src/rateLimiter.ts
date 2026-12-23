@@ -11,6 +11,12 @@ const RATE_LIMITS: Record<string, RateLimitConfig> = {
   // Chat
   'chat:sendMessage': { maxRequests: 50, windowMs: 60000 },
 
+  // Bot ticks use their own budget so a chain of bot moves can't exhaust a
+  // human's ask/declare quota. Pacing is also enforced per game on the server.
+  // Bots move about once a second, so one person ticking a bot-heavy game needs more than 50/min
+  'game:advanceBot': { maxRequests: 120, windowMs: 60000 },
+  'lobby:manageBot': { maxRequests: 30, windowMs: 60000 },
+
   // Game actions
   'game:askForCard': { maxRequests: 30, windowMs: 60000 },
   'game:passTurnToTeammate': { maxRequests: 20, windowMs: 60000 },

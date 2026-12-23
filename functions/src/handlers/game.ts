@@ -3,6 +3,8 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import * as admin from 'firebase-admin';
 import { FieldValue, type DocumentReference, type Transaction } from 'firebase-admin/firestore';
 import { randomUUID } from 'crypto';
+import { decide, knownDeclaration, type BotView } from '../bots';
+import { arrangeSeats, type BotRoster } from '../shared/seats';
 import { checkRateLimit } from '../rateLimiter';
 import {
   LOG_VERSION, encodeCard, encodeDeal, encodeHalfSuit, logEntry, lobbyLogger, type GameEventType
@@ -61,6 +63,7 @@ interface ChallengePhase {
 }
 
 interface Game {
+  bots?: BotRoster;
   id: string;
   uuid: string;
   lobbyUuid: string;
@@ -162,10 +165,12 @@ const dealHands = (players: string[]): { [playerId: string]: Card[] } => {
   return hands;
 };
 
-// Teams sit alternately around the table (A B A B ...), keeping join order within each team.
-const seatAlternately = (players: string[], teams: { [playerId: string]: Team }): string[] => {
-  const team0 = players.filter(p => teams[p] === 0);
-  const team1 = players.filter(p => teams[p] === 1);
+// Teams sit alternately around the table (A B A B ...), in lobby row order.
+const seatAlternately = (players: string[], teams: Record<string, Team>, bots?: BotRoster): string[] => {
+  const order = (team: Team) => arrangeSeats(players.filter(p => teams[p] === team), bots)
+    .filter((id): id is string => id !== null);
+  const team0 = order(0);
+  const team1 = order(1);
   const seated: string[] = [];
   for (let i = 0; i < Math.max(team0.length, team1.length); i++) {
     if (team0[i]) seated.push(team0[i]);
@@ -426,6 +431,7 @@ export const endGameByForfeit = async (
 
 // Game creation
 export interface GameOptions {
+  bots?: BotRoster;
   challengeMode?: boolean;
   bluffQuestions?: boolean;
   declarationMode?: 'own-turn' | 'team-turn' | 'anytime';
@@ -442,7 +448,7 @@ export const createGameInTransaction = (
   lobbyUuid: string,
   options: GameOptions = {}
 ): string => {
-  const seated = seatAlternately(players, teamAssignments);
+  const seated = seatAlternately(players, teamAssignments, options.bots);
   const hands = dealHands(seated);
   const gameRef = db.collection('games').doc();
   const startedAt = Date.now();
@@ -469,6 +475,7 @@ export const createGameInTransaction = (
     lobbyUuid,
     gameId: lobbyId,
     players: seated,
+    ...(options.bots && Object.keys(options.bots).length && { bots: options.bots }),
     teams,
     handCounts,
     currentTurn: seated[Math.floor(Math.random() * seated.length)],
@@ -499,6 +506,7 @@ export const createGameInTransaction = (
 };
 
 export const getGameOptions = (source: GameOptions): GameOptions => ({
+  ...(source.bots && { bots: source.bots }),
   challengeMode: source.challengeMode || false,
   bluffQuestions: source.bluffQuestions || false,
   declarationMode: source.declarationMode || 'own-turn',
@@ -522,63 +530,69 @@ export const askForCard = onCall(callableOptions, async (request) => {
 
   return await db.runTransaction(async (transaction) => {
     const game = await loadGame(transaction, gameRef);
-
-    if (game.gameOver) {
-      throw new HttpsError('failed-precondition', 'Game is already over');
-    }
-    if (game.declarePhase?.active) {
-      throw new HttpsError('failed-precondition', 'Game is paused during declaration phase');
-    }
-    if (game.challengePhase?.active) {
-      throw new HttpsError('failed-precondition', 'Game is paused during challenge phase');
-    }
-    assertNotPaused(game, askerId);
-    if (game.currentTurn !== askerId) {
-      throw new HttpsError('failed-precondition', 'It is not your turn');
-    }
-    if (!getOpponents(game, askerId).includes(targetId)) {
-      throw new HttpsError('failed-precondition', 'You must ask a player on the opposing team');
-    }
-    if (!isPlayerAlive(game, targetId)) {
-      throw new HttpsError('failed-precondition', 'You cannot ask a player who has no cards');
-    }
-
-    const hands = await readHands(transaction, gameRef, game, [askerId, targetId]);
-    const askerHand = hands[askerId];
-    const targetHand = hands[targetId];
-
-    // Only check "already have card" if bluff mode is disabled
-    if (!game.bluffQuestions && hasCard(askerHand, card)) {
-      throw new HttpsError('failed-precondition', 'You already have this card');
-    }
-    if (!askerHand.some(c => c.halfSuit === card.halfSuit)) {
-      throw new HttpsError('failed-precondition', 'You must hold a card in that half-suit');
-    }
-
-    const targetHasCard = hasCard(targetHand, card);
-    const changedHands = targetHasCard
-      ? {
-          [targetId]: targetHand.filter(c => !(c.suit === card.suit && c.rank === card.rank)),
-          [askerId]: [...askerHand, card]
-        }
-      : {};
-
-    const newTurn: Turn = { askerId, targetId, card, success: targetHasCard, timestamp: new Date() };
-
-    transaction.update(gameRef, withDeadline(game, {
-      ...writeHands(transaction, gameRef, game, changedHands),
-      ...appendGameLog(game, gameLogEntry(game, 'A', `${seatOf(game, askerId)}${seatOf(game, targetId)}${encodeCard(card)}${targetHasCard ? 1 : 0}`)),
-      currentTurn: targetHasCard ? askerId : targetId,
-      turns: [...game.turns, newTurn],
-      lastActivityAt: Date.now(),
-      // A miss hands a fresh, not-yet-acted turn to the target
-      turnActed: targetHasCard,
-      ...(resumesInactivePlayer(game, askerId) && { leftPlayer: null })
-    }));
-
-    return { success: true, gotCard: targetHasCard };
+    return applyAsk(transaction, gameRef, game, askerId, targetId, card);
   });
 });
+
+const applyAsk = async (
+  transaction: Transaction, gameRef: DocumentReference, game: Game,
+  askerId: string, targetId: string, card: Card, knownHand?: Card[]
+) => {
+  if (game.gameOver) {
+    throw new HttpsError('failed-precondition', 'Game is already over');
+  }
+  if (game.declarePhase?.active) {
+    throw new HttpsError('failed-precondition', 'Game is paused during declaration phase');
+  }
+  if (game.challengePhase?.active) {
+    throw new HttpsError('failed-precondition', 'Game is paused during challenge phase');
+  }
+  assertNotPaused(game, askerId);
+  if (game.currentTurn !== askerId) {
+    throw new HttpsError('failed-precondition', 'It is not your turn');
+  }
+  if (!getOpponents(game, askerId).includes(targetId)) {
+    throw new HttpsError('failed-precondition', 'You must ask a player on the opposing team');
+  }
+  if (!isPlayerAlive(game, targetId)) {
+    throw new HttpsError('failed-precondition', 'You cannot ask a player who has no cards');
+  }
+
+  const hands = await readHands(transaction, gameRef, game, knownHand ? [targetId] : [askerId, targetId]);
+  const askerHand = knownHand ?? hands[askerId];
+  const targetHand = hands[targetId];
+
+  // Only check "already have card" if bluff mode is disabled
+  if (!game.bluffQuestions && hasCard(askerHand, card)) {
+    throw new HttpsError('failed-precondition', 'You already have this card');
+  }
+  if (!askerHand.some(c => c.halfSuit === card.halfSuit)) {
+    throw new HttpsError('failed-precondition', 'You must hold a card in that half-suit');
+  }
+
+  const targetHasCard = hasCard(targetHand, card);
+  const changedHands = targetHasCard
+    ? {
+        [targetId]: targetHand.filter(c => !(c.suit === card.suit && c.rank === card.rank)),
+        [askerId]: [...askerHand, card]
+      }
+    : {};
+
+  const newTurn: Turn = { askerId, targetId, card, success: targetHasCard, timestamp: new Date() };
+
+  transaction.update(gameRef, withDeadline(game, {
+    ...writeHands(transaction, gameRef, game, changedHands),
+    ...appendGameLog(game, gameLogEntry(game, 'A', `${seatOf(game, askerId)}${seatOf(game, targetId)}${encodeCard(card)}${targetHasCard ? 1 : 0}`)),
+    currentTurn: targetHasCard ? askerId : targetId,
+    turns: [...game.turns, newTurn],
+    lastActivityAt: Date.now(),
+    // A miss hands a fresh, not-yet-acted turn to the target
+    turnActed: targetHasCard,
+    ...(resumesInactivePlayer(game, askerId) && { leftPlayer: null })
+  }));
+
+  return { success: true, gotCard: targetHasCard };
+};
 
 // A player with no cards hands the turn to a teammate who has cards. Once the whole team is
 // out of cards, they instead choose an opponent to take over (who must claim the rest).
@@ -593,50 +607,56 @@ export const passTurnToTeammate = onCall(callableOptions, async (request) => {
 
   return await db.runTransaction(async (transaction) => {
     const game = await loadGame(transaction, gameRef);
-
-    if (game.gameOver) {
-      throw new HttpsError('failed-precondition', 'Game is already over');
-    }
-    if (game.declarePhase?.active) {
-      throw new HttpsError('failed-precondition', 'Cannot pass turn during a declaration');
-    }
-    if (game.challengePhase?.active) {
-      throw new HttpsError('failed-precondition', 'Cannot pass turn during a challenge');
-    }
-    assertNotPaused(game, playerId);
-    if (game.currentTurn !== playerId) {
-      throw new HttpsError('failed-precondition', 'It is not your turn');
-    }
-    if (isPlayerAlive(game, playerId)) {
-      throw new HttpsError('failed-precondition', 'You can only pass the turn if you have no cards');
-    }
-    if (!teamHasCards(game, otherTeam(game.teams[playerId]))) {
-      // Endgame: with the opponents out of cards, whoever has the turn claims everything left
-      throw new HttpsError('failed-precondition', 'Declare the remaining half-suits instead');
-    }
-    if (recipientId === playerId || !game.players.includes(recipientId)) {
-      throw new HttpsError('invalid-argument', 'Invalid player');
-    }
-    if (!isPlayerAlive(game, recipientId)) {
-      throw new HttpsError('failed-precondition', 'That player must have cards to receive the turn');
-    }
-
-    const myTeam = game.teams[playerId];
-    if (game.teams[recipientId] !== myTeam && teamHasCards(game, myTeam)) {
-      throw new HttpsError('failed-precondition', 'You can only pass to a teammate');
-    }
-
-    transaction.update(gameRef, withDeadline(game, {
-      ...appendGameLog(game, gameLogEntry(game, 'P', `${seatOf(game, playerId)}${seatOf(game, recipientId)}`)),
-      currentTurn: recipientId,
-      turnActed: false,
-      lastActivityAt: Date.now(),
-      ...(resumesInactivePlayer(game, playerId) && { leftPlayer: null })
-    }));
-
-    return { success: true };
+    return applyPass(transaction, gameRef, game, playerId, recipientId);
   });
 });
+
+const applyPass = (
+  transaction: Transaction, gameRef: DocumentReference, game: Game,
+  playerId: string, recipientId: string
+) => {
+  if (game.gameOver) {
+    throw new HttpsError('failed-precondition', 'Game is already over');
+  }
+  if (game.declarePhase?.active) {
+    throw new HttpsError('failed-precondition', 'Cannot pass turn during a declaration');
+  }
+  if (game.challengePhase?.active) {
+    throw new HttpsError('failed-precondition', 'Cannot pass turn during a challenge');
+  }
+  assertNotPaused(game, playerId);
+  if (game.currentTurn !== playerId) {
+    throw new HttpsError('failed-precondition', 'It is not your turn');
+  }
+  if (isPlayerAlive(game, playerId)) {
+    throw new HttpsError('failed-precondition', 'You can only pass the turn if you have no cards');
+  }
+  if (!teamHasCards(game, otherTeam(game.teams[playerId]))) {
+    // Endgame: with the opponents out of cards, whoever has the turn claims everything left
+    throw new HttpsError('failed-precondition', 'Declare the remaining half-suits instead');
+  }
+  if (recipientId === playerId || !game.players.includes(recipientId)) {
+    throw new HttpsError('invalid-argument', 'Invalid player');
+  }
+  if (!isPlayerAlive(game, recipientId)) {
+    throw new HttpsError('failed-precondition', 'That player must have cards to receive the turn');
+  }
+
+  const myTeam = game.teams[playerId];
+  if (game.teams[recipientId] !== myTeam && teamHasCards(game, myTeam)) {
+    throw new HttpsError('failed-precondition', 'You can only pass to a teammate');
+  }
+
+  transaction.update(gameRef, withDeadline(game, {
+    ...appendGameLog(game, gameLogEntry(game, 'P', `${seatOf(game, playerId)}${seatOf(game, recipientId)}`)),
+    currentTurn: recipientId,
+    turnActed: false,
+    lastActivityAt: Date.now(),
+    ...(resumesInactivePlayer(game, playerId) && { leftPlayer: null })
+  }));
+
+  return { success: true };
+};
 
 export const startDeclaration = onCall(callableOptions, async (request) => {
   const declareeId = requireAuth(request);
@@ -836,114 +856,121 @@ export const finishDeclaration = onCall(callableOptions, async (request) => {
 
   await db.runTransaction(async (transaction) => {
     const game = await loadGame(transaction, gameRef);
-    const phase = game.declarePhase;
-
-    if (!phase?.active || phase.declareeId !== declareeId) {
-      throw new HttpsError('failed-precondition', 'You are not the active declaree');
-    }
-    assertNotPaused(game, declareeId);
-    if (game.gameOver) {
-      throw new HttpsError('failed-precondition', 'Game is already over');
-    }
-    if (phase.selectedHalfSuit && phase.selectedHalfSuit !== halfSuit) {
-      throw new HttpsError('failed-precondition', 'Declaration does not match the selected half-suit');
-    }
-    if (team !== (phase.selectedTeam ?? game.teams[declareeId])) {
-      throw new HttpsError('failed-precondition', 'Declaration does not match the selected team');
-    }
-    if (game.completedHalfsuits.includes(halfSuit)) {
-      throw new HttpsError('failed-precondition', 'This halfsuit has already been completed');
-    }
-
-    const cardsInHalfSuit = getAllCardsInHalfSuit(halfSuit);
-    const teamPlayers = getTeamPlayers(game, team);
-    const claimed = assignments as { [cardKey: string]: unknown };
-
-    for (const card of cardsInHalfSuit) {
-      const assignee = claimed[getCardKey(card)];
-      if (assignee === undefined) {
-        throw new HttpsError('failed-precondition', 'You must assign all cards in the halfsuit');
-      }
-      if (typeof assignee !== 'string' || !teamPlayers.includes(assignee)) {
-        throw new HttpsError('failed-precondition', 'All cards must be assigned to players on the selected team');
-      }
-    }
-
-    const hands = await readHands(transaction, gameRef, game, game.players);
-
-    // Does the claimed team actually hold the whole half-suit, and did the declaree place every card?
-    const claimedTeamHoldsAll = cardsInHalfSuit.every(card => teamPlayers.some(p => hasCard(hands[p], card)));
-    const allCorrect = cardsInHalfSuit.every(card => hasCard(hands[claimed[getCardKey(card)] as string], card));
-
-    // The half-suit leaves play either way
-    const changedHands: { [playerId: string]: Card[] } = {};
-    for (const playerId of game.players) {
-      if (hands[playerId].some(c => c.halfSuit === halfSuit)) {
-        changedHands[playerId] = hands[playerId].filter(c => c.halfSuit !== halfSuit);
-      }
-    }
-
-    const declareeTeam = game.teams[declareeId];
-    const updatedScores = { ...game.scores };
-    const points = (game.highSuitsDouble && halfSuit.startsWith('high-')) ? 2 : 1;
-
-    // Scoring:
-    // - Correct declaration → declaring team scores
-    // - Claimed team is missing a card → opposing team scores
-    // - Claimed team has all cards but wrong distribution:
-    //   - harshDeclarations ON (default): opposing team scores
-    //   - harshDeclarations OFF: cancelled (neither scores)
-    // - Challenger naming the challenged team's cards: any mistake → challenged team scores
-    const declaringOpponentsCards = team !== declareeTeam;
-    if (allCorrect) {
-      updatedScores[declareeTeam] += points;
-    } else if (!claimedTeamHoldsAll || declaringOpponentsCards || game.harshDeclarations !== false) {
-      updatedScores[otherTeam(declareeTeam)] += points;
-    }
-    const isForfeit = !allCorrect && claimedTeamHoldsAll && !declaringOpponentsCards && game.harshDeclarations === false;
-
-    const completedHalfsuits = [...game.completedHalfsuits, halfSuit];
-    const gameOver = computeGameOver(game, updatedScores, completedHalfsuits.length);
-
-    // Read the lobby (still before any writes) only when this declaration ends the game
-    const creditLobbyWin = gameOver ? await prepareLobbyWin(transaction, game) : null;
-    if (gameOver && creditLobbyWin) creditLobbyWin(gameOver.winner);
-
-    const declaration: Declaration = {
-      declareeId,
-      halfSuit,
-      team,
-      assignments: Object.fromEntries(cardsInHalfSuit.map(card => [getCardKey(card), claimed[getCardKey(card)] as string])),
-      correct: allCorrect,
-      forfeit: isForfeit,
-      timestamp: new Date()
-    };
-
-    const outcome = allCorrect ? 'c' : isForfeit ? 'x' : 'o';
-    const claimedSeats = cardsInHalfSuit.map(card => seatOf(game, claimed[getCardKey(card)] as string)).join('');
-    const declarationEntries = [
-      gameLogEntry(game, 'D', `${seatOf(game, declareeId)}${encodeHalfSuit(halfSuit)}${team}${outcome}${claimedSeats}`),
-      ...(gameOver ? [gameLogEntry(game, 'E', gameOver.winner === null ? 't' : String(gameOver.winner))] : [])
-    ];
-
-    transaction.update(gameRef, withDeadline(game, {
-      ...writeHands(transaction, gameRef, game, changedHands),
-      ...appendGameLog(game, ...declarationEntries),
-      scores: updatedScores,
-      completedHalfsuits,
-      declarations: [...game.declarations, declaration],
-      declarePhase: null,
-      challengePhase: null, // Clear challenge phase after declaration completes
-      // turnActed is left as is: declaring on your turn counts as acting (startDeclaration set it),
-      // and a challenge resolved before the team on turn acted leaves them still not having acted
-      gameOver,
-      lastActivityAt: Date.now(),
-      ...(resumesInactivePlayer(game, declareeId) && { leftPlayer: null })
-    }));
+    return resolveDeclaration(transaction, gameRef, game, declareeId, halfSuit, team, assignments);
   });
 
   return { success: true };
 });
+
+const resolveDeclaration = async (
+  transaction: Transaction, gameRef: DocumentReference, game: Game,
+  declareeId: string, halfSuit: string, team: Team, assignments: Record<string, unknown>
+) => {
+  const phase = game.declarePhase;
+
+  if (!phase?.active || phase.declareeId !== declareeId) {
+    throw new HttpsError('failed-precondition', 'You are not the active declaree');
+  }
+  assertNotPaused(game, declareeId);
+  if (game.gameOver) {
+    throw new HttpsError('failed-precondition', 'Game is already over');
+  }
+  if (phase.selectedHalfSuit && phase.selectedHalfSuit !== halfSuit) {
+    throw new HttpsError('failed-precondition', 'Declaration does not match the selected half-suit');
+  }
+  if (team !== (phase.selectedTeam ?? game.teams[declareeId])) {
+    throw new HttpsError('failed-precondition', 'Declaration does not match the selected team');
+  }
+  if (game.completedHalfsuits.includes(halfSuit)) {
+    throw new HttpsError('failed-precondition', 'This halfsuit has already been completed');
+  }
+
+  const cardsInHalfSuit = getAllCardsInHalfSuit(halfSuit);
+  const teamPlayers = getTeamPlayers(game, team);
+  const claimed = assignments;
+
+  for (const card of cardsInHalfSuit) {
+    const assignee = claimed[getCardKey(card)];
+    if (assignee === undefined) {
+      throw new HttpsError('failed-precondition', 'You must assign all cards in the halfsuit');
+    }
+    if (typeof assignee !== 'string' || !teamPlayers.includes(assignee)) {
+      throw new HttpsError('failed-precondition', 'All cards must be assigned to players on the selected team');
+    }
+  }
+
+  const hands = await readHands(transaction, gameRef, game, game.players);
+
+  // Does the claimed team actually hold the whole half-suit, and did the declaree place every card?
+  const claimedTeamHoldsAll = cardsInHalfSuit.every(card => teamPlayers.some(p => hasCard(hands[p], card)));
+  const allCorrect = cardsInHalfSuit.every(card => hasCard(hands[claimed[getCardKey(card)] as string], card));
+
+  // The half-suit leaves play either way
+  const changedHands: { [playerId: string]: Card[] } = {};
+  for (const playerId of game.players) {
+    if (hands[playerId].some(c => c.halfSuit === halfSuit)) {
+      changedHands[playerId] = hands[playerId].filter(c => c.halfSuit !== halfSuit);
+    }
+  }
+
+  const declareeTeam = game.teams[declareeId];
+  const updatedScores = { ...game.scores };
+  const points = (game.highSuitsDouble && halfSuit.startsWith('high-')) ? 2 : 1;
+
+  // Scoring:
+  // - Correct declaration → declaring team scores
+  // - Claimed team is missing a card → opposing team scores
+  // - Claimed team has all cards but wrong distribution:
+  //   - harshDeclarations ON (default): opposing team scores
+  //   - harshDeclarations OFF: cancelled (neither scores)
+  // - Challenger naming the challenged team's cards: any mistake → challenged team scores
+  const declaringOpponentsCards = team !== declareeTeam;
+  if (allCorrect) {
+    updatedScores[declareeTeam] += points;
+  } else if (!claimedTeamHoldsAll || declaringOpponentsCards || game.harshDeclarations !== false) {
+    updatedScores[otherTeam(declareeTeam)] += points;
+  }
+  const isForfeit = !allCorrect && claimedTeamHoldsAll && !declaringOpponentsCards && game.harshDeclarations === false;
+
+  const completedHalfsuits = [...game.completedHalfsuits, halfSuit];
+  const gameOver = computeGameOver(game, updatedScores, completedHalfsuits.length);
+
+  // Read the lobby (still before any writes) only when this declaration ends the game
+  const creditLobbyWin = gameOver ? await prepareLobbyWin(transaction, game) : null;
+  if (gameOver && creditLobbyWin) creditLobbyWin(gameOver.winner);
+
+  const declaration: Declaration = {
+    declareeId,
+    halfSuit,
+    team,
+    assignments: Object.fromEntries(cardsInHalfSuit.map(card => [getCardKey(card), claimed[getCardKey(card)] as string])),
+    correct: allCorrect,
+    forfeit: isForfeit,
+    timestamp: new Date()
+  };
+
+  const outcome = allCorrect ? 'c' : isForfeit ? 'x' : 'o';
+  const claimedSeats = cardsInHalfSuit.map(card => seatOf(game, claimed[getCardKey(card)] as string)).join('');
+  const declarationEntries = [
+    gameLogEntry(game, 'D', `${seatOf(game, declareeId)}${encodeHalfSuit(halfSuit)}${team}${outcome}${claimedSeats}`),
+    ...(gameOver ? [gameLogEntry(game, 'E', gameOver.winner === null ? 't' : String(gameOver.winner))] : [])
+  ];
+
+  transaction.update(gameRef, withDeadline(game, {
+    ...writeHands(transaction, gameRef, game, changedHands),
+    ...appendGameLog(game, ...declarationEntries),
+    scores: updatedScores,
+    completedHalfsuits,
+    declarations: [...game.declarations, declaration],
+    declarePhase: null,
+    challengePhase: null, // Clear challenge phase after declaration completes
+    // A normal declaration counts as acting. Answering a challenge leaves the turn fresh.
+    turnActed: game.turnActed ?? false,
+    gameOver,
+    lastActivityAt: Date.now(),
+    ...(resumesInactivePlayer(game, declareeId) && { leftPlayer: null })
+  }));
+};
 
 // ============== CHALLENGE MODE FUNCTIONS ==============
 
@@ -1213,6 +1240,140 @@ export const resolveChallengeTimeout = onCall(callableOptions, async (request) =
   }
 });
 
+// The adapter is the only place the decision engine meets game documents.
+// Cards are numbered in groups of six, in the same order as declaration owners.
+const botDeck = ALL_HALF_SUITS.flatMap(getAllCardsInHalfSuit);
+const botCardIds = new Map(botDeck.map((card, i) => [getCardKey(card), i]));
+const botCardId = (card: Card): number => botCardIds.get(getCardKey(card))!;
+
+const recentMisses = (log: string[] = []): number => {
+  let misses = 0;
+  for (let i = log.length - 1; i >= 0; i--) {
+    const type = log[i].match(/[A-Z]/)?.[0];
+    if (type === 'D' || (type === 'A' && log[i].endsWith('1'))) break;
+    if (type === 'A') misses++;
+  }
+  return misses;
+};
+
+const observation = (game: Game, botId: string, hand: Card[]): BotView => ({
+  seat: game.players.indexOf(botId),
+  hand: hand.map(botCardId),
+  counts: game.players.map(id => getHandCount(game, id)),
+  turns: game.turns.map(turn => ({
+    asker: game.players.indexOf(turn.askerId),
+    target: game.players.indexOf(turn.targetId),
+    card: botCardId(turn.card),
+    success: turn.success
+  })),
+  active: ALL_HALF_SUITS.flatMap((s, i) => game.completedHalfsuits.includes(s) ? [] : [i]),
+  scores: [game.scores[0], game.scores[1]],
+  bluffQuestions: !!game.bluffQuestions,
+  highSuitsDouble: !!game.highSuitsDouble,
+  harshDeclarations: game.harshDeclarations !== false,
+  stall: recentMisses(game.log)
+});
+
+// Complete a bot's declaration atomically. Record the same start/selection or
+// challenge response as a human, without leaving a dialog waiting for a bot.
+const declareForBot = async (
+  transaction: Transaction, gameRef: DocumentReference, game: Game,
+  botId: string, halfSuit: string, owners: number[]
+) => {
+  const team = game.teams[botId];
+  const seat = seatOf(game, botId);
+  const responding = game.challengePhase?.active;
+  const entries = responding
+    ? [gameLogEntry(game, 'R', seat + 'd')]
+    : [gameLogEntry(game, 'S', seat), gameLogEntry(game, 'H', seat + encodeHalfSuit(halfSuit))];
+  const assignments = Object.fromEntries(getAllCardsInHalfSuit(halfSuit).map((card, i) =>
+    [getCardKey(card), game.players[owners[i]]]
+  ));
+  await resolveDeclaration(transaction, gameRef, {
+    ...game,
+    ...appendGameLog(game, ...entries),
+    declarePhase: { active: true, declareeId: botId, selectedHalfSuit: halfSuit, selectedTeam: team },
+    turnActed: responding ? game.turnActed : true
+  }, botId, halfSuit, team, assignments);
+};
+
+// A seated client can wake the game, never choose a bot, its move or its hand.
+// Retried requests and competing tabs must reference the same unchanged log.
+export const advanceBot = onCall(callableOptions, async (request) => {
+  const uid = requireAuth(request);
+  const gameDocId = requireString(request.data?.gameDocId, 'gameDocId');
+  const expectedLogLength = request.data?.expectedLogLength;
+  if (!Number.isSafeInteger(expectedLogLength) || expectedLogLength < 0) {
+    throw new HttpsError('invalid-argument', 'Expected the game log length');
+  }
+  await checkRateLimit(uid, 'game:advanceBot');
+  const gameRef = db.collection('games').doc(gameDocId);
+
+  return db.runTransaction(async transaction => {
+    const game = await loadGame(transaction, gameRef);
+    if (!game.players.includes(uid) || game.bots?.[uid]) {
+      throw new HttpsError('permission-denied', 'You are not a player in this game');
+    }
+    if (!game.bots || game.gameOver || game.leftPlayer || game.declarePhase?.active ||
+        (game.log?.length ?? 0) !== expectedLogLength) return { advanced: false };
+
+    const challenge = game.challengePhase?.active ? game.challengePhase : null;
+    const botId = challenge
+      ? game.players.find(id => game.bots?.[id] && challenge.responses[id] === null)
+      : game.currentTurn;
+    if (!botId || !game.bots[botId]) return { advanced: false };
+
+    // Give people time to read the previous play and to challenge a fresh turn.
+    const pause = !challenge && game.challengeMode && !game.turnActed ? 2200 : 1100;
+    const retryAfterMs = game.lastActivityAt + pause - Date.now();
+    if (retryAfterMs > 0) return { advanced: false, retryAfterMs };
+
+    const [lobbySnap, handSnap] = await transaction.getAll(
+      db.collection('lobbies').doc(game.gameId), handRef(gameRef, botId)
+    );
+    const lobby = lobbySnap.data();
+    if (!lobby || lobby.onGoingGame !== game.id || (lobby.uuid || game.gameId) !== game.lobbyUuid ||
+        !lobby.players.includes(uid)) return { advanced: false };
+
+    const hand = (handSnap.data()?.cards ?? []) as Card[];
+    if (hand.length !== getHandCount(game, botId)) {
+      throw new HttpsError('failed-precondition', 'Bot hand is unavailable');
+    }
+    const view = observation(game, botId, hand);
+    const level = game.bots[botId].level;
+    if (challenge) {
+      const expired = Date.now() - challenge.startedAt >= CHALLENGE_TIMEOUT_MS;
+      const suit = challenge.selectedHalfSuit;
+      const owners = expired ? null : knownDeclaration(view, level, ALL_HALF_SUITS.indexOf(suit));
+      if (owners) {
+        await declareForBot(transaction, gameRef, game, botId, suit, owners);
+      } else {
+        const responses = expired ? passUnanswered(challenge) : { ...challenge.responses, [botId]: 'pass' as const };
+        const event = expired ? gameLogEntry(game, 'T') : gameLogEntry(game, 'R', seatOf(game, botId) + 'p');
+        transaction.update(gameRef, withDeadline(game, {
+          ...challengeResponseUpdate(challenge, responses),
+          ...appendGameLog(game, event),
+          lastActivityAt: Date.now()
+        }));
+      }
+    } else {
+      const move = decide(view, level);
+      switch (move.kind) {
+        case 'ask':
+          await applyAsk(transaction, gameRef, game, botId, game.players[move.target], botDeck[move.card], hand);
+          break;
+        case 'pass':
+          applyPass(transaction, gameRef, game, botId, game.players[move.target]);
+          break;
+        case 'declare':
+          await declareForBot(transaction, gameRef, game, botId, ALL_HALF_SUITS[move.halfSuit], move.owners);
+          break;
+      }
+    }
+    return { advanced: true };
+  });
+});
+
 export const voteForReplay = onCall(callableOptions, async (request) => {
   const playerId = requireAuth(request);
   const gameDocId = requireString(request.data?.gameDocId, 'gameDocId');
@@ -1251,7 +1412,7 @@ export const voteForReplay = onCall(callableOptions, async (request) => {
 
     // The rematch is played by whoever is in the lobby now (people may have left since)
     const updatedReplayVotes = [...game.replayVotes, playerId];
-    const nonHostPlayers = lobbyData.players.filter(p => p !== lobbyData.createdBy);
+    const nonHostPlayers = lobbyData.players.filter(p => p !== lobbyData.createdBy && !game.bots?.[p]);
     const allNonHostVoted = nonHostPlayers.every(p => updatedReplayVotes.includes(p));
 
     transaction.update(gameRef, withDeadline(game, {

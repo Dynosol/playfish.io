@@ -13,9 +13,8 @@ const vendorChunk = (id: string): string | undefined => {
   return undefined;
 };
 
-// Where `pnpm dev` sends /api calls: with VITE_USE_EMULATOR=true, the local Worker (`pnpm dev:worker`,
-// against the Firestore emulator from `pnpm emulators`); otherwise the live server, as local dev
-// did when the API was Cloud Functions. API_PROXY_TARGET overrides either.
+// pnpm dev supplies the local Worker's URL after it starts. Direct Vite sessions
+// can target a manually started Worker or the deployed API (pnpm dev:live).
 const apiProxyTarget = (mode: string): string => {
   const env = loadEnv(mode, process.cwd(), '')
   return env.API_PROXY_TARGET || (env.VITE_USE_EMULATOR === 'true' ? 'http://127.0.0.1:8787' : 'https://playfish.io')

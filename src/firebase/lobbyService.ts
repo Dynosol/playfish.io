@@ -4,8 +4,10 @@ import {
   where,
   onSnapshot,
   doc,
+  type DocumentData,
   Timestamp
 } from 'firebase/firestore';
+import type { BotLevel, BotRoster } from '@/types/bots';
 import { db } from './config';
 import {
   callCreateLobby,
@@ -16,6 +18,7 @@ import {
   callLeaveTeam,
   callSwapPlayerTeam,
   callRandomizeTeams,
+  callManageLobbyBot,
   callUpdateLobbySettings,
   callStartLobby,
   callReturnToLobby
@@ -33,6 +36,7 @@ export interface Lobby {
   uuid: string; // Permanent unique identifier (persists in historical collections)
   name: string;
   players: string[];
+  bots?: BotRoster;
   teams: { [playerId: string]: 0 | 1 | null };
   maxPlayers: number;
   status: 'waiting' | 'playing' | 'finished';
@@ -61,6 +65,13 @@ export interface CreateLobbyData {
   highSuitsDouble?: boolean;
 }
 
+const parseLobby = (id: string, data: DocumentData): Lobby => ({
+  ...data,
+  id,
+  bots: data.bots ?? {},
+  createdAt: toDate(data.createdAt)
+} as Lobby);
+
 export const subscribeToActiveLobbies = (
   callback: (lobbies: Lobby[]) => void
 ): (() => void) => {
@@ -73,14 +84,7 @@ export const subscribeToActiveLobbies = (
     lobbiesQuery,
     (snapshot) => {
       const lobbiesList = snapshot.docs
-        .map(docSnap => {
-          const data = docSnap.data();
-          return {
-            id: docSnap.id,
-            ...data,
-            createdAt: toDate(data.createdAt)
-          } as Lobby;
-        })
+        .map(docSnap => parseLobby(docSnap.id, docSnap.data()))
         .filter(lobby => !lobby.isPrivate); // Filter out private lobbies
       callback(lobbiesList);
     },
@@ -101,13 +105,7 @@ export const subscribeToLobby = (
 ): (() => void) => {
   return onSnapshot(doc(db, 'lobbies', lobbyId), (docSnapshot) => {
     if (docSnapshot.exists()) {
-      const data = docSnapshot.data();
-      const lobbyData = {
-        id: docSnapshot.id,
-        ...data,
-        createdAt: toDate(data.createdAt)
-      } as Lobby;
-      callback(lobbyData);
+      callback(parseLobby(docSnapshot.id, docSnapshot.data()));
     } else {
       callback(null);
     }
@@ -157,6 +155,20 @@ export const leaveTeam = async (lobbyId: string): Promise<void> => {
 
 export const swapPlayerTeam = async (lobbyId: string, playerId: string): Promise<void> => {
   await callSwapPlayerTeam({ lobbyId, playerId });
+};
+
+export type LobbyBotChange =
+  | { action: 'add'; team: 0 | 1; slot: number }
+  | { action: 'remove'; botId: string }
+  | { action: 'level'; botId: string; level: BotLevel };
+
+export const manageLobbyBot = async (lobby: Lobby, change: LobbyBotChange): Promise<void> => {
+  await callManageLobbyBot({
+    lobbyId: lobby.id,
+    lobbyUuid: lobby.uuid || lobby.id,
+    ...change,
+    ...(change.action === 'add' && { level: 'medium' as const })
+  });
 };
 
 export const areTeamsEven = (lobby: Lobby): boolean => {

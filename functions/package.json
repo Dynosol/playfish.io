@@ -8,7 +8,7 @@
     "start": "npm run shell",
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
-    "test": "tsc && firebase emulators:exec --project demo-fish --config test/firebase.json \"node test/mechanics.test.js\"",
+    "test": "tsc && node test/bots.test.js && firebase emulators:exec --project demo-fish --config test/firebase.json \"node test/mechanics.test.js && node test/lobbyBots.test.js && node test/botTurns.test.js\"",
     "export-logs": "tsc && node scripts/export-logs.js"
   },
   "engines": {

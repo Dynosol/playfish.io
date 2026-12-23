@@ -1,3 +1,4 @@
+import type { BotLevel } from '@/types/bots';
 import { httpsCallableFromURL } from 'firebase/functions';
 import type { HttpsCallableResult } from 'firebase/functions';
 import { functions } from './config';
@@ -41,6 +42,19 @@ export const callUpdateUsername = createCallable<
   { username: string },
   { success: boolean }
 >('updateUsername');
+
+// A client can configure waiting seats or ask the referee to advance one pending
+// decision. It never submits an action, a bot hand, or an actor for a live game.
+export const callManageLobbyBot = createCallable<
+  { lobbyId: string; lobbyUuid: string; action: 'add' | 'remove' | 'level';
+    team?: 0 | 1; slot?: number; botId?: string; level?: BotLevel },
+  { success: boolean; botId: string }
+>('manageLobbyBot');
+
+export const callAdvanceBot = createCallable<
+  { gameDocId: string; expectedLogLength: number },
+  { advanced: boolean; retryAfterMs?: number }
+>('advanceBot');
 
 // Lobby functions
 export const callCreateLobby = createCallable<

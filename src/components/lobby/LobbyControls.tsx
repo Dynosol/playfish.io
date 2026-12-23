@@ -24,6 +24,7 @@ interface LobbyControlsProps {
   isWaiting: boolean;
   isPlaying: boolean;
   teamsEven: boolean;
+  updatingBots: boolean;
   playerCount: number;
   copied: boolean;
   gameId: string;
@@ -42,6 +43,7 @@ const LobbyControls: React.FC<LobbyControlsProps> = ({
   isWaiting,
   isPlaying,
   teamsEven,
+  updatingBots,
   playerCount,
   copied,
   onStartLobby,
@@ -53,7 +55,7 @@ const LobbyControls: React.FC<LobbyControlsProps> = ({
   onSpectateGame,
 }) => {
   // Fish is played 2v2, 3v3 or 4v4
-  const canStart = teamsEven && playerCount >= 4;
+  const canStart = !updatingBots && teamsEven && playerCount >= 4;
 
   // Host controls during waiting state
   if (isWaiting && isInThisLobby && isHost) {
@@ -101,7 +103,8 @@ const LobbyControls: React.FC<LobbyControlsProps> = ({
           </button>
           <button
             onClick={onRandomizeTeams}
-            className="flex items-center gap-1 text-sm font-medium underline hover:opacity-70 transition-opacity whitespace-nowrap"
+            disabled={updatingBots}
+            className="flex items-center gap-1 text-sm font-medium underline hover:opacity-70 transition-opacity whitespace-nowrap disabled:opacity-50"
             style={{ color: colors.blue }}
           >
             <img src={randomizeIcon} alt="Randomize" className="h-3.5 w-3.5" />

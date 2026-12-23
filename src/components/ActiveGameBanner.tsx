@@ -1,9 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useCurrentSession } from '../contexts/CurrentSessionContext';
-import { returnToGame, LEAVE_TIMEOUT_SECONDS } from '../firebase/gameService';
+import { returnToGame, forfeitGame, LEAVE_TIMEOUT_SECONDS } from '../firebase/gameService';
+
+// When the countdown runs out the leaver's own browser asks the server to end the game, so it
+// doesn't depend on another player having the game open. A few spaced-out tries at most.
+const FORFEIT_RETRY_DELAYS_MS = [0, 5_000, 15_000, 45_000];
 
 const shimmerKeyframes = `
 @keyframes shimmer {
@@ -23,6 +27,7 @@ const ActiveGameBanner: React.FC = () => {
   const navigate = useNavigate();
   const [leaveCountdown, setLeaveCountdown] = useState<number | null>(null);
   const [isReturning, setIsReturning] = useState(false);
+  const forfeitAttemptsRef = useRef({ leftAt: 0, attempts: 0, lastAt: 0 });
 
   // Check if user has left the game
   const hasUserLeft = currentGame?.leftPlayer?.odId === user?.uid;
@@ -39,17 +44,29 @@ const ActiveGameBanner: React.FC = () => {
       return;
     }
 
+    const leftAt = currentGame.leftPlayer.odAt;
+    const gameDocId = currentGame.id;
     const updateCountdown = () => {
-      const elapsed = Date.now() - currentGame.leftPlayer!.odAt;
+      const elapsed = Date.now() - leftAt;
       const remaining = Math.max(0, LEAVE_TIMEOUT_SECONDS - Math.floor(elapsed / 1000));
       setLeaveCountdown(remaining);
+
+      // Out of time: end the game now rather than waiting for another player or the cleanup job
+      const tries = forfeitAttemptsRef.current;
+      if (tries.leftAt !== leftAt) Object.assign(tries, { leftAt, attempts: 0, lastAt: 0 });
+      if (remaining === 0 && tries.attempts < FORFEIT_RETRY_DELAYS_MS.length &&
+          Date.now() - tries.lastAt >= FORFEIT_RETRY_DELAYS_MS[tries.attempts]) {
+        tries.attempts += 1;
+        tries.lastAt = Date.now();
+        forfeitGame(gameDocId);
+      }
     };
 
     updateCountdown();
     const interval = setInterval(updateCountdown, 1000);
 
     return () => clearInterval(interval);
-  }, [hasUserLeft, currentGame?.leftPlayer]);
+  }, [hasUserLeft, currentGame?.leftPlayer, currentGame?.id]);
 
   const handleReturnToGame = async () => {
     if (!currentGame || !user || isReturning) return;

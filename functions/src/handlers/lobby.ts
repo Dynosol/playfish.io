@@ -3,6 +3,8 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import * as admin from 'firebase-admin';
 import { FieldValue, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { randomUUID } from 'crypto';
+import { isBotLevel, type BotLevel } from '../bots';
+import { arrangeSeats, type BotRoster } from '../shared/seats';
 import { checkRateLimit } from '../rateLimiter';
 import { archiveGameById, createGameInTransaction, getGameOptions, MIN_PLAYERS } from './game';
 import { generateUsername } from '../utils/usernameGenerator';
@@ -21,6 +23,7 @@ export const MAX_LOBBY_NAME_LENGTH = 30;
 // Two equal teams: 2v2, 3v3 or 4v4
 const ALLOWED_MAX_PLAYERS = [4, 6, 8];
 const DECLARATION_MODES = ['own-turn', 'team-turn', 'anytime'] as const;
+const BOT_NAMES = ['Guppy', 'Bubbles', 'Finley', 'Kipper', 'Minnow', 'Puffer', 'Mahi', 'Splash', 'Coral', 'Blenny', 'Sardine', 'Tango'];
 
 interface Lobby {
   id: string;
@@ -28,6 +31,7 @@ interface Lobby {
   name: string;
   players: string[];
   teams: { [playerId: string]: 0 | 1 | null };
+  bots?: BotRoster;
   maxPlayers: number;
   status: 'waiting' | 'playing' | 'finished';
   createdBy: string;
@@ -46,6 +50,28 @@ interface Lobby {
   logUsers?: string[]; // uids the log refers to by index
   logT0?: number;
 }
+
+// Bots occupy real seats but have no account, lobby pointer or host privileges.
+const humans = (lobby: Lobby): string[] =>
+  (lobby.players ?? []).filter(id => !Object.hasOwn(lobby.bots ?? {}, id));
+
+// Same layout as the team panel: reserve pinned rows, then fill gaps in
+// roster order. A stale click must never displace someone who got there first.
+const openSlots = (lobby: Lobby, team: 0 | 1): number[] => {
+  const members = lobby.players.filter(id => lobby.teams[id] === team);
+  return arrangeSeats(members, lobby.bots, lobby.maxPlayers / 2)
+    .flatMap((id, index) => id === null ? [index] : []);
+};
+
+const pickBotName = async (transaction: Transaction, lobby: Lobby): Promise<string> => {
+  const people = await transaction.getAll(...humans(lobby).map(id => db.collection('users').doc(id)));
+  const names = [...Object.values(lobby.bots ?? {}).map(bot => bot.name),
+    ...people.map(snap => String(snap.data()?.username ?? ''))];
+  const used = new Set(names.map(name => name.trim().toLowerCase()));
+  // At most seven seats are taken when a bot is added.
+  const choices = BOT_NAMES.filter(name => !used.has(name.toLowerCase()));
+  return choices[Math.floor(Math.random() * choices.length)];
+};
 
 // Word lists for lobby ID generation
 const adjectives = ['red', 'blue', 'green', 'gold', 'swift', 'calm', 'bold', 'wise'];
@@ -172,12 +198,13 @@ const planLeaveLobby = async (
     const lobbyLog = lobbyLogger(lobbyData);
     lobbyLog.add('Q', lobbyLog.ref(userId));
     const remainingPlayers = lobbyData.players.filter(playerId => playerId !== userId);
-    if (remainingPlayers.length === 0) {
+    const successor = humans(lobbyData).find(id => id !== userId);
+    if (!successor) {
       archiveLobbyInTransaction(transaction, lobbyId, { ...lobbyData, ...lobbyLog.fields() });
       return { lobbyId, onGoingGame: lobbyData.onGoingGame };
     }
 
-    const newHost = lobbyData.createdBy === userId ? remainingPlayers[0] : null;
+    const newHost = lobbyData.createdBy === userId ? successor : null;
     if (newHost) lobbyLog.add('H', lobbyLog.ref(newHost));
     const updatedTeams = { ...lobbyData.teams };
     delete updatedTeams[userId];
@@ -413,7 +440,7 @@ export const deleteLobby = onCall(callableOptions, async (request) => {
     }
 
     // Clear members' pointers in the same transaction (only those still pointing here)
-    const userRefs = lobbyData.players.map(playerId => db.collection('users').doc(playerId));
+    const userRefs = humans(lobbyData).map(playerId => db.collection('users').doc(playerId));
     const userSnaps = userRefs.length > 0 ? await transaction.getAll(...userRefs) : [];
 
     const lobbyLog = lobbyLogger(lobbyData);
@@ -430,6 +457,87 @@ export const deleteLobby = onCall(callableOptions, async (request) => {
   await cleanupDeletedLobby(lobbyId, deleted.onGoingGame);
 
   return { success: true };
+});
+
+interface ManageLobbyBotData {
+  lobbyId: string;
+  lobbyUuid: string;
+  action: 'add' | 'remove' | 'level';
+  team?: 0 | 1;
+  slot?: number;
+  botId?: string;
+  level?: BotLevel;
+}
+
+export const manageLobbyBot = onCall(callableOptions, async (request) => {
+  const userId = requireAuth(request);
+  const data = (request.data ?? {}) as ManageLobbyBotData;
+  const lobbyId = requireString(data.lobbyId, 'lobbyId');
+  const lobbyUuid = requireString(data.lobbyUuid, 'lobbyUuid');
+  const { action, team, slot } = data;
+  if (lobbyId.includes('/') || !['add', 'remove', 'level'].includes(action)) {
+    throw new HttpsError('invalid-argument', 'Invalid lobby or bot action');
+  }
+  const level = data.level === undefined && action !== 'level' ? 'medium' : data.level;
+  if (!isBotLevel(level)) {
+    throw new HttpsError('invalid-argument', 'Invalid bot difficulty');
+  }
+  const botId = action === 'add' ? `bot_${randomUUID()}` : requireString(data.botId, 'botId');
+  await checkRateLimit(userId, 'lobby:manageBot');
+  const lobbyRef = db.collection('lobbies').doc(lobbyId);
+
+  await db.runTransaction(async transaction => {
+    const snap = await transaction.get(lobbyRef);
+    if (!snap.exists) throw new HttpsError('not-found', 'Lobby not found');
+    const lobby = snap.data() as Lobby;
+    if (lobby.createdBy !== userId || !humans(lobby).includes(userId)) {
+      throw new HttpsError('permission-denied', 'Only the host can manage bots');
+    }
+    if ((lobby.uuid || lobbyId) !== lobbyUuid || lobby.status !== 'waiting' || lobby.onGoingGame) {
+      throw new HttpsError('failed-precondition', 'Lobby has changed or a game is in progress');
+    }
+
+    const players = [...lobby.players];
+    const teams = { ...lobby.teams };
+    const bots = { ...lobby.bots };
+    const log = lobbyLogger(lobby);
+    const refs = log.ref(userId) + log.ref(botId);
+    if (action === 'add') {
+      const capacity = lobby.maxPlayers / 2;
+      if ((team !== 0 && team !== 1) ||
+          (slot !== undefined && (!Number.isInteger(slot) || slot < 0 || slot >= capacity))) {
+        throw new HttpsError('invalid-argument', 'Choose a valid team and seat');
+      }
+      if (players.length >= lobby.maxPlayers) {
+        throw new HttpsError('failed-precondition', 'Lobby is full');
+      }
+      const open = openSlots(lobby, team);
+      const seat = slot ?? open[0];
+      if (!open.includes(seat)) {
+        throw new HttpsError('failed-precondition', 'That seat is no longer available');
+      }
+      const name = await pickBotName(transaction, lobby);
+      players.push(botId);
+      teams[botId] = team;
+      bots[botId] = { name, level, slot: seat };
+      log.add('B', `${refs}${team}${seat}${level}:${name}`);
+    } else {
+      if (!Object.hasOwn(bots, botId) || !players.includes(botId)) {
+        throw new HttpsError('not-found', 'Bot is not in this lobby');
+      }
+      if (action === 'remove') {
+        players.splice(players.indexOf(botId), 1);
+        delete bots[botId];
+        delete teams[botId];
+        log.add('D', refs);
+      } else {
+        bots[botId] = { ...bots[botId], level };
+        log.add('L', refs + level);
+      }
+    }
+    transaction.update(lobbyRef, { players, teams, bots, ...lobbyActivityFields('waiting'), ...log.fields() });
+  });
+  return { success: true, botId };
 });
 
 interface JoinTeamData {
@@ -552,10 +660,16 @@ export const swapPlayerTeam = onCall(callableOptions, async (request) => {
     }
 
     const newTeam = currentTeam === 0 ? 1 : 0;
+    const bot = lobbyData.bots?.[playerId];
+    const slot = openSlots(lobbyData, newTeam)[0];
     const lobbyLog = lobbyLogger(lobbyData);
     lobbyLog.add('W', `${lobbyLog.ref(userId)}${lobbyLog.ref(playerId)}${newTeam}`);
     transaction.update(lobbyRef, {
       teams: { ...lobbyData.teams, [playerId]: newTeam },
+      // The host can temporarily overfill a side while moving players.
+      ...(bot && { bots: { ...lobbyData.bots, [playerId]: {
+        name: bot.name, level: bot.level, ...(slot !== undefined && { slot })
+      } } }),
       ...lobbyActivityFields('waiting'),
       ...lobbyLog.fields()
     });
@@ -598,10 +712,12 @@ export const randomizeTeams = onCall(callableOptions, async (request) => {
     }
 
     const newTeams: { [playerId: string]: 0 | 1 | null } = {};
+    const bots = { ...lobbyData.bots };
     const teamSize = Math.ceil(shuffledPlayers.length / 2);
 
     shuffledPlayers.forEach((player, i) => {
       newTeams[player] = i < teamSize ? 0 : 1;
+      if (bots[player]) bots[player] = { ...bots[player], slot: i % teamSize };
     });
 
     const lobbyLog = lobbyLogger(lobbyData);
@@ -609,6 +725,7 @@ export const randomizeTeams = onCall(callableOptions, async (request) => {
     lobbyLog.add('Z', actorRef + lobbyData.players.map(pid => `${lobbyLog.ref(pid)}${newTeams[pid]}`).join(''));
     transaction.update(lobbyRef, {
       teams: newTeams,
+      ...(lobbyData.bots && { bots }),
       ...lobbyActivityFields('waiting'),
       ...lobbyLog.fields()
     });
@@ -910,7 +1027,7 @@ const clearCurrentLobbyPointers = async (uids: string[], lobbyId: string): Promi
 const expireIdleLobbies = async (seen: Array<{ id: string; data: Lobby }>): Promise<string[]> => {
   if (seen.length === 0) return [];
   const lobbyRefs = seen.map(({ id }) => db.collection('lobbies').doc(id));
-  const uids = [...new Set(seen.flatMap(({ data }) => data.players || []))];
+  const uids = [...new Set(seen.flatMap(({ data }) => humans(data)))];
   const userRefs = uids.map(uid => db.collection('users').doc(uid));
   return db.runTransaction(async (transaction) => {
     const snaps = await transaction.getAll(...lobbyRefs, ...userRefs);
@@ -1023,7 +1140,7 @@ export const checkInactiveLobbies = onSchedule('every 15 minutes', async () => {
 
         // Skipped if the lobby saw activity since it was read above
         if (!(await moveLobbyToDeleted(lobbyDoc.id, lobbyData))) continue;
-        await clearCurrentLobbyPointers(lobbyData.players || [], lobbyDoc.id);
+        await clearCurrentLobbyPointers(humans(lobbyData), lobbyDoc.id);
         console.log(`Lobby ${lobbyDoc.id} expired after 24h of inactivity`);
         continue;
       }

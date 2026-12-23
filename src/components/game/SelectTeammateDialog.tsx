@@ -1,12 +1,14 @@
 import React from 'react';
 import { Button } from "@/components/ui/button";
-import { User } from 'lucide-react';
+import type { BotRoster } from '@/types/bots';
+import PlayerIcon from './PlayerIcon';
 import { cn } from "@/lib/utils";
 
 interface SelectTeammateDialogProps {
   teammates: string[];
   // Your whole team is out of cards, so the turn goes to an opponent instead
   passToOpponent?: boolean;
+  bots?: BotRoster;
   teams: { [playerId: string]: 0 | 1 };
   handCounts: { [playerId: string]: number };
   onSelectTeammate: (playerId: string) => void;
@@ -18,6 +20,7 @@ interface SelectTeammateDialogProps {
 const SelectTeammateDialog: React.FC<SelectTeammateDialogProps> = ({
   teammates,
   passToOpponent = false,
+  bots,
   teams,
   handCounts,
   onSelectTeammate,
@@ -61,7 +64,7 @@ const SelectTeammateDialog: React.FC<SelectTeammateDialogProps> = ({
                   className="w-10 h-10 rounded-full bg-muted flex items-center justify-center shrink-0"
                   style={{ borderColor: teamColor }}
                 >
-                  <User className="h-5 w-5 text-muted-foreground" />
+                  <PlayerIcon bot={bots?.[playerId]} className="h-5 w-5 text-muted-foreground" />
                 </div>
 
                 {/* Info */}

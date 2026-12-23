@@ -53,8 +53,11 @@
     "functions": {
       "port": 5001
     },
+    "auth": {
+      "port": 9098
+    },
     "firestore": {
-      "port": 8080
+      "port": 8320
     },
     "ui": {
       "enabled": true,
