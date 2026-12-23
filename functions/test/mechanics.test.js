@@ -320,9 +320,22 @@ const assign = (pairs) => Object.fromEntries(pairs.map(([c, p]) => { const k = C
   check('last vote starts a new game', r.shouldReplay === true && lob.onGoingGame !== 'ff' && await exists(`games/${lob.onGoingGame}`));
   check('forfeited game archived as unfinished', !(await exists('games/ff')) && (await get('unfinishedGames/ff'))?.endReason === 'forfeit');
   const ffArchive = await get('unfinishedGames/ff');
-  check('archive is compact: log kept, bulky fields dropped', Array.isArray(ffArchive.log) && ffArchive.turns === undefined &&
-    ffArchive.declarations === undefined && ffArchive.handCounts === undefined &&
+  check('game without a stored deal is archived in full, plus its log', Array.isArray(ffArchive.turns) &&
+    ffArchive.playerHands && ffArchive.handCounts !== undefined &&
     gameLog.decodeGameLog(ffArchive.log, ffArchive.logT0, ffArchive.players).map(e => e.event).join() === 'left,forfeit,replayVote,replayVote,replayVote');
+
+  // A legacy game (from before logs and deals existed) that later gets a logged event keeps its history
+  await setupGame('legacyArchive', { hands: { A: ['2S'], B: ['3S'], Cc: ['4S'], D: ['5S'] }, lobbyId: 'legacyArchiveLobby',
+    turns: [{ askerId: 'A', targetId: 'B', card: C('9S'), success: false, timestamp: new Date() }],
+    declarations: [{ declareeId: 'B', halfSuit: 'high-spades', team: 1, assignments: {}, correct: true, forfeit: false, timestamp: new Date() }] });
+  await call('leaveGame', 'B', { gameDocId: 'legacyArchive' });
+  await db.doc('games/legacyArchive').update({ 'leftPlayer.odAt': Date.now() - 61000 });
+  await call('forfeitGame', 'A', { gameDocId: 'legacyArchive' });
+  await call('returnToLobby', 'A', { lobbyId: 'legacyArchiveLobby' });
+  const legacyArchive = await get('unfinishedGames/legacyArchive');
+  check('legacy game archive keeps its turns, declarations and hands alongside the new log',
+    legacyArchive?.turns?.length === 1 && legacyArchive.declarations?.length === 1 &&
+    legacyArchive.playerHands?.A?.length === 1 && Array.isArray(legacyArchive.log) && legacyArchive.log.length === 2);
   check('late vote does not start another game', (await call('voteForReplay', 'A', { gameDocId: lob.onGoingGame }).catch(e => e.code)) === 'failed-precondition');
 
   // Rematch needs the lobby's current roster to be complete and even
@@ -347,6 +360,8 @@ const assign = (pairs) => Object.fromEntries(pairs.map(([c, p]) => { const k = C
   await call('returnToLobby', 'A', { lobbyId: 'doneLobby', gameDocId: rematch });
   const rematchArchive = await get(`unfinishedGames/${rematch}`);
   check('archive carries the deal and the deal doc is removed', rematchArchive?.deal?.length === 48 && !(await exists(`gameDeals/${rematch}`)));
+  check('game with deal + log is archived compactly', Array.isArray(rematchArchive.log) && rematchArchive.turns === undefined &&
+    rematchArchive.declarations === undefined && rematchArchive.handCounts === undefined && rematchArchive.playerHands === undefined);
 
   // ───────── Chat / lobby cleanup ─────────
   check('chat to a missing lobby rejected', (await callErr('sendMessage', 'A', { chatId: 'no-such-lobby', message: 'hi' })) === 'not-found');

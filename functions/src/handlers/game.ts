@@ -352,8 +352,10 @@ export const archiveGameById = async (gameDocId: string): Promise<void> => {
   if (gameSnap.exists) {
     const game = gameSnap.data() as Omit<Game, 'id'>;
     const completed = !!game.gameOver && !game.endReason;
-    // Games with an event log are stored compactly: initial deal + log (+ summary fields)
-    const archived = Array.isArray(game.log)
+    // Games with the full record (initial deal + event log) are stored compactly. Older games that
+    // only picked up a log late (no deal) keep everything, so their earlier moves aren't lost.
+    const compact = Array.isArray(game.log) && dealSnap.exists;
+    const archived = compact
       ? {
           ...Object.fromEntries(Object.entries(game).filter(([key]) => !ARCHIVE_DROPPED_FIELDS.has(key))),
           deal: dealSnap.data()?.deal ?? null,
