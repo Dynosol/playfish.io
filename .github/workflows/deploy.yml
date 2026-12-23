@@ -40,7 +40,7 @@ jobs:
       VITE_FIREBASE_MEASUREMENT_ID: ${{ vars.VITE_FIREBASE_MEASUREMENT_ID }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Check the Firebase web config is set
         run: |
@@ -52,7 +52,7 @@ jobs:
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
@@ -60,11 +60,11 @@ jobs:
             pnpm-lock.yaml
             functions/pnpm-lock.yaml
 
-      # The Firestore emulator used by the tests needs Java
-      - uses: actions/setup-java@v4
+      # The Firestore emulator used by the tests needs Java (current firebase-tools requires 25+)
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 25
 
       - name: Install dependencies
         run: |
@@ -74,7 +74,7 @@ jobs:
           echo "$HOME/.local/share/pnpm" >> "$GITHUB_PATH"
 
       - name: Install Firebase CLI (for the emulator)
-        run: pnpm add -g firebase-tools
+        run: pnpm add -g firebase-tools@16
 
       - name: Typecheck the Worker and functions/src together
         run: pnpm exec tsc -p worker/tsconfig.json
