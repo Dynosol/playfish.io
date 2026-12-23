@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
@@ -13,8 +13,16 @@ const vendorChunk = (id: string): string | undefined => {
   return undefined;
 };
 
+// Where `pnpm dev` sends /api calls: with VITE_USE_EMULATOR=true, the local Worker (`pnpm dev:worker`,
+// against the Firestore emulator from `pnpm emulators`); otherwise the live server, as local dev
+// did when the API was Cloud Functions. API_PROXY_TARGET overrides either.
+const apiProxyTarget = (mode: string): string => {
+  const env = loadEnv(mode, process.cwd(), '')
+  return env.API_PROXY_TARGET || (env.VITE_USE_EMULATOR === 'true' ? 'http://127.0.0.1:8787' : 'https://playfish.io')
+}
+
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react({
       babel: {
@@ -28,8 +36,7 @@ export default defineConfig({
     },
   },
   server: {
-    // API calls go to the Worker (worker/index.ts); run it locally with `npx wrangler dev`
-    proxy: { '/api': 'http://localhost:8787' },
+    proxy: { '/api': { target: apiProxyTarget(mode), changeOrigin: true } },
   },
   build: {
     rollupOptions: {
@@ -38,4 +45,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

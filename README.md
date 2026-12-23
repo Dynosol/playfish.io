@@ -72,20 +72,29 @@ Hosts can turn on a few variants in the lobby: **challenges** (make the other te
 
 ## Development
 
-Requires Node 22+, pnpm, and for the emulators and tests the Firebase CLI with Java 21+.
+Requires Node 22+ and pnpm. The Firestore emulator and the tests also need the Firebase CLI and a recent Java (firebase-tools 16 requires Java 25+).
 
 ```bash
 pnpm install
 pnpm --dir functions install
 cp .env.example .env    # fill in your Firebase project's web config
 
-pnpm dev                # website on http://localhost:5173 (proxies /api to the Worker on :8787)
-npx wrangler dev        # game server; needs FIREBASE_SERVICE_ACCOUNT (see below) or emulator hosts
+pnpm dev                # website on http://localhost:5173
 pnpm build              # type-check and build the site into dist/
 pnpm lint
 ```
 
-`npx wrangler dev` talks to Firestore with a service account key in `.dev.vars` (`FIREBASE_SERVICE_ACCOUNT=<key JSON>`), or to the emulators with `--var FIRESTORE_EMULATOR_HOST:127.0.0.1:8080 --var FIREBASE_AUTH_EMULATOR_HOST:127.0.0.1:9099` while `firebase emulators:start --only firestore,auth` is running. Never commit `.dev.vars` or a key file.
+With `VITE_USE_EMULATOR=false` (the default), the local site uses the live game server and database: `pnpm dev` proxies `/api` to https://playfish.io, so lobbies you create are real.
+
+For a fully local setup with throwaway data, set `VITE_USE_EMULATOR=true` in `.env` and run each of these in its own terminal:
+
+```bash
+pnpm emulators          # Firestore emulator on :8080
+pnpm dev:worker         # game server (worker/) on :8787, using the emulator
+pnpm dev                # website; /api now goes to the local game server
+```
+
+`API_PROXY_TARGET` in `.env` overrides where `/api` goes. The local game server can also use the real database with a service account key in `.dev.vars` (`FIREBASE_SERVICE_ACCOUNT=<key JSON>`, run `pnpm exec wrangler dev`). Never commit `.dev.vars` or a key file.
 
 ### Tests
 
@@ -112,8 +121,8 @@ Pushing to `main` deploys automatically through GitHub Actions:
 To deploy by hand:
 
 ```bash
-npx wrangler secret put FIREBASE_SERVICE_ACCOUNT   # once: the Firebase service account key JSON
-pnpm build && npx wrangler deploy                   # site + game server + scheduled cleanup
+pnpm exec wrangler secret put FIREBASE_SERVICE_ACCOUNT   # once: the Firebase service account key JSON
+pnpm run deploy                                         # build, then deploy site + game server + scheduled cleanup
 firebase deploy --only firestore                    # rules and indexes
 ```
 
