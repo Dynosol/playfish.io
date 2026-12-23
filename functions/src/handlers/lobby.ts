@@ -836,12 +836,15 @@ export const returnToLobby = onCall(callableOptions, async (request) => {
 // - archives lobbies idle for 24+ hours with no game in progress to deletedLobbies
 // - looks again later at lobbies whose game is still running or only just finished
 // Lobbies written before nextCheckAt existed are picked up by an hourly pass (lastActivityAt, or
-// createdAt for the oldest ones). Each run spends at most a fixed budget of Firestore requests (an
-// expiry takes ~10) to stay within the Cloudflare Workers free plan's 50 per run; whatever is left
-// stays due for the next run.
+// createdAt for the oldest ones); any the hourly pass can't get to are made due right away, so the
+// 15-minute runs keep working through them. Each run spends at most a fixed budget of Firestore
+// requests to stay within the Cloudflare Workers free plan's 50 per run; whatever is left stays
+// due for the next run.
 const REQUEST_BUDGET_PER_RUN = 40;
-const GAME_CHECK_COST = 1;
-const EXPIRY_COST = 10;
+// Archiving a lobby: transaction read + commit, then clearing players' pointers: read + commit
+const EXPIRY_COST = 4;
+// A lobby with a game also costs a read of the game and archiving it (3 reads + 1 commit)
+const GAME_EXPIRY_COST = 5;
 const LIVE_GAME_RECHECK_MS = 60 * 60 * 1000;
 
 const toMillis = (value: unknown): number => {
@@ -904,10 +907,17 @@ export const checkInactiveLobbies = onSchedule('every 15 minutes', async () => {
       }
 
       if (lastActivity < expiryCutoff) {
-        if (budget < GAME_CHECK_COST + EXPIRY_COST) continue;
+        const cost = EXPIRY_COST + (lobbyData.onGoingGame ? GAME_EXPIRY_COST : 0);
+        if (budget < cost) {
+          // Out of budget this run; a lobby without nextCheckAt becomes due for the next one
+          if ((lobbyData as { nextCheckAt?: number }).nextCheckAt === undefined) {
+            reschedule(lobbyDoc, { nextCheckAt: now });
+          }
+          continue;
+        }
+        budget -= cost;
 
         if (lobbyData.status === 'playing' && lobbyData.onGoingGame) {
-          budget -= GAME_CHECK_COST;
           const gameSnap = await db.collection('games').doc(lobbyData.onGoingGame).get();
           if (gameSnap.exists) {
             const game = gameSnap.data();
@@ -925,7 +935,6 @@ export const checkInactiveLobbies = onSchedule('every 15 minutes', async () => {
         }
 
         // Skipped if the lobby saw activity since it was read above
-        budget -= EXPIRY_COST;
         if (!(await moveLobbyToDeleted(lobbyDoc.id, lobbyData))) continue;
         await clearCurrentLobbyPointers(lobbyData.players || [], lobbyDoc.id);
         console.log(`Lobby ${lobbyDoc.id} expired after 24h of inactivity`);
