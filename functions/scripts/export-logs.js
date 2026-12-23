@@ -76,7 +76,11 @@ const exportGames = async () => {
         winner: game.gameOver ? game.gameOver.winner : undefined, // null = tie
         endReason: game.endReason ?? null,
         initialHands: deal ? decodeDeal(deal, game.players) : null,
-        events: hasLog ? decodeGameLog(game.log, game.logT0, game.players) : legacyGameEvents(game)
+        // Older games can have both: asks/declarations from before the log existed, then a partial log
+        events: [
+          ...legacyGameEvents(game),
+          ...(hasLog ? decodeGameLog(game.log, game.logT0, game.players) : [])
+        ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
       });
     }
   }

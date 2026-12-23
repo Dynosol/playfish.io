@@ -95,6 +95,7 @@ export const callRandomizeTeams = createCallable<
 export const callUpdateLobbySettings = createCallable<
   {
     lobbyId: string;
+    name?: string;
     challengeMode?: boolean;
     bluffQuestions?: boolean;
     declarationMode?: 'own-turn' | 'team-turn' | 'anytime';
@@ -105,7 +106,7 @@ export const callUpdateLobbySettings = createCallable<
 >('updateLobbySettings');
 
 export const callStartLobby = createCallable<
-  { lobbyId: string },
+  { lobbyId: string; fromGameId?: string },
   { success: boolean; gameDocId: string }
 >('startLobby');
 

@@ -2,7 +2,7 @@ import * as admin from 'firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 
-interface RateLimitConfig {
+export interface RateLimitConfig {
   maxRequests: number;
   windowMs: number;
 }
@@ -49,6 +49,16 @@ const RATE_LIMITS: Record<string, RateLimitConfig> = {
   'feedback:submitFeedback': { maxRequests: 1, windowMs: 60000 },
 };
 
+// The host can plug in a faster limiter: on Cloudflare the Worker uses the platform's built-in rate
+// limiting (worker/index.ts), so an action no longer needs a Firestore transaction (two round
+// trips) just to be counted. It returns true/false, or undefined when it has no limiter for that
+// rule, in which case the Firestore check below runs (it's also what Firebase and the tests use).
+type FastLimiter = (key: string, config: RateLimitConfig) => Promise<boolean | undefined>;
+let fastLimiter: FastLimiter | null = null;
+export const setRateLimiter = (limiter: FastLimiter | null): void => {
+  fastLimiter = limiter;
+};
+
 export async function checkRateLimit(
   userId: string,
   action: string
@@ -57,6 +67,17 @@ export async function checkRateLimit(
   if (!config) {
     console.warn(`Unknown rate limit action: ${action}`);
     return; // Allow unknown actions (safer default during migration)
+  }
+
+  if (fastLimiter) {
+    const allowed = await fastLimiter(`${userId}:${action}`, config);
+    if (allowed === false) {
+      throw new HttpsError(
+        'resource-exhausted',
+        `Rate limit exceeded. Max ${config.maxRequests} requests per ${config.windowMs / 1000} seconds. Try again shortly.`
+      );
+    }
+    if (allowed === true) return;
   }
 
   const db = admin.firestore();

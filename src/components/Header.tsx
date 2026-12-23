@@ -36,6 +36,11 @@ const Header: React.FC<HeaderProps> = ({ type, roomName, className }) => {
   const [loading, setLoading] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
 
+  const startEditingUsername = (setEditing: (editing: boolean) => void) => {
+    setNewUsername(userDoc?.username || '');
+    setEditing(true);
+  };
+
   // Display username: optimistic value takes priority, then userDoc
   const displayUsername = optimisticUsername || userDoc?.username || 'StarUnicorn';
 
@@ -146,9 +151,19 @@ const Header: React.FC<HeaderProps> = ({ type, roomName, className }) => {
                   </>
                 ) : (
                   <>
+                    {/* Clicking the name edits it too, like the pencil */}
                     <span
-                      className="underline decoration-1 underline-offset-2"
+                      role="button"
+                      tabIndex={0}
+                      className="underline decoration-1 underline-offset-2 cursor-pointer"
                       style={{ color: getUserColorHex(userDoc?.color || 'slate') }}
+                      onClick={() => startEditingUsername(setIsEditing)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          startEditingUsername(setIsEditing);
+                        }
+                      }}
                     >
                       {displayUsername}
                     </span>
@@ -156,10 +171,7 @@ const Header: React.FC<HeaderProps> = ({ type, roomName, className }) => {
                       size="icon"
                       variant="ghost"
                       className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                      onClick={() => {
-                        setNewUsername(userDoc?.username || '');
-                        setIsEditing(true);
-                      }}
+                      onClick={() => startEditingUsername(setIsEditing)}
                     >
                       <img src={pencilIcon} alt="Edit" className="h-4 w-4" />
                     </Button>
@@ -255,9 +267,19 @@ const Header: React.FC<HeaderProps> = ({ type, roomName, className }) => {
                   </>
                 ) : (
                   <>
+                    {/* Clicking the name edits it too, like the pencil */}
                     <span
-                      className="underline decoration-1 underline-offset-2"
+                      role="button"
+                      tabIndex={0}
+                      className="underline decoration-1 underline-offset-2 cursor-pointer"
                       style={{ color: getUserColorHex(userDoc?.color || 'slate') }}
+                      onClick={() => startEditingUsername(setIsEditingInSettings)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          startEditingUsername(setIsEditingInSettings);
+                        }
+                      }}
                     >
                       {displayUsername}
                     </span>
@@ -265,10 +287,7 @@ const Header: React.FC<HeaderProps> = ({ type, roomName, className }) => {
                       size="icon"
                       variant="ghost"
                       className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                      onClick={() => {
-                        setNewUsername(userDoc?.username || '');
-                        setIsEditingInSettings(true);
-                      }}
+                      onClick={() => startEditingUsername(setIsEditingInSettings)}
                     >
                       <img src={pencilIcon} alt="Edit" className="h-4 w-4" />
                     </Button>

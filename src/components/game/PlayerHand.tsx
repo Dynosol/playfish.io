@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import CardImage from '@/components/CardImage';
 import { getCardKey, type Card } from '@/firebase/gameService';
 import { getFanConfig, type DragState, type CardDimensions } from '@/hooks/useCardDrag';
+import { useBreakpoint } from '@/hooks/useBreakpoint';
 
 interface PlayerHandProps {
   playerHand: Card[];
@@ -25,9 +26,16 @@ const MobilePlayerHand: React.FC<{
   // Card dimensions for mobile
   const cardWidth = 70;
   const cardHeight = 98;
-  const baseOverlap = 22; // How much of each card is visible normally
   const activeScale = 1.15;
   const activeExtraSpace = 8; // Extra space on each side of active card
+  // How much of each card is visible: normally 22px, squeezed (down to 8px) so a big hand still
+  // fits the screen instead of running off the edges
+  const { width: screenWidth } = useBreakpoint();
+  const availableWidth = screenWidth - 32;
+  const fittedOverlap = playerHand.length > 1
+    ? (availableWidth - cardWidth * activeScale - activeExtraSpace * 2) / (playerHand.length - 1)
+    : 22;
+  const baseOverlap = Math.max(8, Math.min(22, fittedOverlap));
 
   // Reset active index when hand changes
   useEffect(() => {

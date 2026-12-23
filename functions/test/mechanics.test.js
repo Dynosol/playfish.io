@@ -180,6 +180,19 @@ const assign = (pairs) => Object.fromEntries(pairs.map(([c, p]) => { const k = C
   check('declared cards leave play', g.handCounts.A === 0 && g.handCounts.Cc === 0 && g.completedHalfsuits.includes('low-spades'));
   check('declarer keeps the turn', g.currentTurn === 'A');
 
+  // Paused games: no declaring while someone else has left; an inactive player resumes only within 60s
+  await setupGame('pausedDecl', { hands: sixLowSpades, declarationMode: 'anytime' });
+  await call('startDeclaration', 'A', { gameDocId: 'pausedDecl' });
+  await call('selectDeclarationHalfSuit', 'A', { gameDocId: 'pausedDecl', halfSuit: 'low-spades' });
+  await db.doc('games/pausedDecl').update({ leftPlayer: { odId: 'B', odAt: Date.now(), reason: 'left' } });
+  check('cannot finish a declaration while the game is paused for someone else',
+    (await callErr('finishDeclaration', 'A', { gameDocId: 'pausedDecl', halfSuit: 'low-spades', team: 0, assignments: assign([['2S', 'A'], ['3S', 'A'], ['4S', 'A'], ['5S', 'Cc'], ['6S', 'Cc'], ['7S', 'Cc']]) })) === 'failed-precondition');
+  await setupGame('lateResume', { hands: sixLowSpades, leftPlayer: { odId: 'A', odAt: Date.now() - 61000, reason: 'inactive' } });
+  check('inactive player cannot resume after 60s', (await callErr('askForCard', 'A', { gameDocId: 'lateResume', targetId: 'B', card: C('5S') })) === 'failed-precondition');
+  await db.doc('games/lateResume').update({ 'leftPlayer.odAt': Date.now() - 30000 });
+  check('inactive player can resume within 60s', (await callErr('askForCard', 'A', { gameDocId: 'lateResume', targetId: 'B', card: C('5S') })) === null &&
+    (await get('games/lateResume')).leftPlayer === null);
+
   // Turn passing with no cards
   await setupGame('pass', { hands: { A: [], Cc: ['2H'], B: ['3H'], D: ['4H'] }, currentTurn: 'A' });
   check('pass to opponent rejected while a teammate has cards', (await callErr('passTurnToTeammate', 'A', { gameDocId: 'pass', teammateId: 'B' })) === 'failed-precondition');
@@ -268,6 +281,11 @@ const assign = (pairs) => Object.fromEntries(pairs.map(([c, p]) => { const k = C
   g = await get('games/chal');
   check('failed challenge → challenged team scores', g.scores[0] === 1 && g.challengePhase === null);
 
+  // Declaring on your turn counts as acting: the other team can't challenge until the turn changes
+  await setupGame('declActed', { hands: { A: ['2S', '3S', '4S', '9H'], Cc: ['5S', '6S', '7S'], B: ['10H'], D: ['JH'] }, currentTurn: 'A', challengeMode: true });
+  await declare('declActed', 'A', 'low-spades', assign([['2S', 'A'], ['3S', 'A'], ['4S', 'A'], ['5S', 'Cc'], ['6S', 'Cc'], ['7S', 'Cc']]));
+  check('a declaration does not reopen the challenge window', (await callErr('startChallenge', 'B', { gameDocId: 'declActed', halfSuit: 'high-hearts' })) === 'failed-precondition');
+
   // Lenient rules: a challenger who misplaces the challenged team's cards still loses the suit to them
   // A response after the 30s window closes the challenge instead of counting
   await setupGame('chalLate', { hands: { A: ['2S', '3S'], Cc: ['4S'], B: ['5S'], D: ['6S'] }, currentTurn: 'A', challengeMode: true });
@@ -310,6 +328,14 @@ const assign = (pairs) => Object.fromEntries(pairs.map(([c, p]) => { const k = C
   check('forfeit ends game, keeps doc, other team wins', g && g.gameOver?.winner === 0 && g.endReason === 'forfeit' && g.leftPlayer === null);
   check('second client forfeit call is harmless', (await callErr('forfeitGame', 'Cc', { gameDocId: 'ff' })) === null);
   check('forfeit bumps lobby score once', (await get('lobbies/ffLobby')).historicalScores[0] === 1);
+
+  // Automatic abandonment (scheduler) doesn't count as activity
+  await setupGame('abandoned', { hands: sixLowSpades, lastActivityAt: Date.now() - 3 * 60 * 60 * 1000 });
+  const before = (await get('games/abandoned')).lastActivityAt;
+  await db.doc('games/abandoned').update({ leftPlayer: { odId: 'B', odAt: Date.now() - 61000, reason: 'inactive' }, deadlineAt: Date.now() - 1000 });
+  await fns.checkInactiveGames.run({});
+  const abandonedGame = await get('games/abandoned');
+  check('abandonment forfeit keeps the old lastActivityAt', abandonedGame.endReason === 'abandoned' && abandonedGame.lastActivityAt === before);
   check('finished game has no deadline', g.deadlineAt === undefined);
 
   check('spectator cannot vote for replay', (await callErr('voteForReplay', 'zz', { gameDocId: 'ff' })) === 'permission-denied');
@@ -344,6 +370,13 @@ const assign = (pairs) => Object.fromEntries(pairs.map(([c, p]) => { const k = C
   for (const p of ['B', 'Cc']) await call('voteForReplay', p, { gameDocId: 'left' });
   check('no automatic rematch after a player left (teams uneven)', (await get('lobbies/leftLobby')).onGoingGame === 'left');
 
+  // A detached old game (lobby moved on) can't score for the lobby
+  await setupGame('detached', { hands: sixLowSpades, completed: ALL_HS.filter(h => h !== 'low-spades'), scores: { 0: 4, 1: 3 }, lobbyId: 'detachedLobby' });
+  await db.doc('lobbies/detachedLobby').update({ onGoingGame: 'someNewerGame' });
+  await declare('detached', 'A', 'low-spades', assign([['2S', 'A'], ['3S', 'A'], ['4S', 'A'], ['5S', 'Cc'], ['6S', 'Cc'], ['7S', 'Cc']]));
+  check('detached game ends without crediting the lobby', (await get('games/detached')).gameOver?.winner === 0 &&
+    (await get('lobbies/detachedLobby')).historicalScores[0] === 0);
+
   // A reused room code must not get credit for an old game's result
   await setupGame('oldRoom', { hands: sixLowSpades, completed: ALL_HS.filter(h => h !== 'low-spades'), scores: { 0: 4, 1: 3 }, lobbyId: 'reusedRoom' });
   await db.doc('lobbies/reusedRoom').update({ uuid: 'a-different-lobby' });
@@ -352,7 +385,10 @@ const assign = (pairs) => Object.fromEntries(pairs.map(([c, p]) => { const k = C
 
   // Host rematch straight from the game-over screen
   await setupGame('done', { hands: {}, lobbyId: 'doneLobby', gameOver: { winner: 1 } });
-  const { gameDocId: rematch } = await call('startLobby', 'A', { lobbyId: 'doneLobby' });
+  const staleReplay = await call('startLobby', 'A', { lobbyId: 'doneLobby', fromGameId: 'an-older-game' });
+  check('a rematch request for a game the lobby has moved on from is ignored', staleReplay.ignored === true &&
+    (await get('lobbies/doneLobby')).onGoingGame === 'done');
+  const { gameDocId: rematch } = await call('startLobby', 'A', { lobbyId: 'doneLobby', fromGameId: 'done' });
   check('rematch has its private deal', (await get(`gameDeals/${rematch}`))?.deal?.length === 48);
   check('host rematch from game-over starts a new game', (await get('lobbies/doneLobby')).onGoingGame === rematch && (await get(`completedGames/done`)) !== undefined);
   await call('returnToLobby', 'A', { lobbyId: 'doneLobby', gameDocId: 'done' });
@@ -377,6 +413,20 @@ const assign = (pairs) => Object.fromEntries(pairs.map(([c, p]) => { const k = C
   check('deleted lobby archive keeps its full event log', deletedArchive &&
     gameLog.decodeLobbyLog(deletedArchive.log, deletedArchive.logT0, deletedArchive.logUsers).at(-1).event === 'deleted');
   check('deleting a lobby clears members\' pointers', (await get('users/p5')).currentLobbyId === null);
+
+  // ───────── Renaming a lobby ─────────
+  const { lobbyId: renameId } = await call('createLobby', 'rh', { maxPlayers: 4 });
+  await call('joinLobby', 'rg', { lobbyId: renameId });
+  await call('updateLobbySettings', 'rh', { lobbyId: renameId, name: '  Friday   Night  ' });
+  const renamed = await get(`lobbies/${renameId}`);
+  check('host renames the lobby (whitespace tidied)', renamed.name === 'Friday Night', renamed.name);
+  check('rename is logged', gameLog.decodeLobbyLog(renamed.log, renamed.logT0, renamed.logUsers)
+    .some(e => e.event === 'renamed' && e.name === 'Friday Night'));
+  check('non-host cannot rename', (await callErr('updateLobbySettings', 'rg', { lobbyId: renameId, name: 'Mine now' })) === 'permission-denied');
+  check('blank lobby name rejected', (await callErr('updateLobbySettings', 'rh', { lobbyId: renameId, name: '   ' })) === 'invalid-argument');
+  check('too-long lobby name rejected', (await callErr('updateLobbySettings', 'rh', { lobbyId: renameId, name: 'x'.repeat(31) })) === 'invalid-argument');
+  check('profane lobby rename rejected', (await callErr('updateLobbySettings', 'rh', { lobbyId: renameId, name: 'crap lobby' })) === 'invalid-argument');
+  check('rejected renames leave the name alone', (await get(`lobbies/${renameId}`)).name === 'Friday Night');
 
   // createOrUpdateUser must not clobber a lobby pointer written first
   await db.doc('users/fresh').set({ uid: 'fresh', currentLobbyId: 'someLobby' }, { merge: true });

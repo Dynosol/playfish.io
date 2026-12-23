@@ -619,6 +619,7 @@ export const randomizeTeams = onCall(callableOptions, async (request) => {
 
 interface UpdateLobbySettingsData {
   lobbyId: string;
+  name?: string;
   challengeMode?: boolean;
   bluffQuestions?: boolean;
   declarationMode?: 'own-turn' | 'team-turn' | 'anytime';
@@ -628,10 +629,28 @@ interface UpdateLobbySettingsData {
 
 export const updateLobbySettings = onCall(callableOptions, async (request) => {
   const userId = requireAuth(request);
-  const { lobbyId, challengeMode, bluffQuestions, declarationMode, harshDeclarations, highSuitsDouble } =
+  const { lobbyId, name, challengeMode, bluffQuestions, declarationMode, harshDeclarations, highSuitsDouble } =
     (request.data ?? {}) as UpdateLobbySettingsData;
 
   requireString(lobbyId, 'lobbyId');
+
+  // Renaming: same rules as a name given at creation, except it can't be blank
+  let newName: string | undefined;
+  if (name !== undefined) {
+    if (typeof name !== 'string') {
+      throw new HttpsError('invalid-argument', 'name must be a string');
+    }
+    newName = name.trim().replace(/\s+/g, ' ');
+    if (newName.length === 0) {
+      throw new HttpsError('invalid-argument', 'Lobby name cannot be empty');
+    }
+    if (newName.length > MAX_LOBBY_NAME_LENGTH) {
+      throw new HttpsError('invalid-argument', `Lobby name must be ${MAX_LOBBY_NAME_LENGTH} characters or less`);
+    }
+    if (containsProfanity(newName)) {
+      throw new HttpsError('invalid-argument', 'Lobby name contains inappropriate language');
+    }
+  }
 
   // Check rate limit
   await checkRateLimit(userId, 'lobby:updateLobbySettings');
@@ -660,6 +679,9 @@ export const updateLobbySettings = onCall(callableOptions, async (request) => {
       ...lobbyActivityFields('waiting')
     };
 
+    if (newName !== undefined) {
+      updateData.name = newName;
+    }
     if (typeof challengeMode === 'boolean') {
       updateData.challengeMode = challengeMode;
     }
@@ -688,6 +710,9 @@ export const updateLobbySettings = onCall(callableOptions, async (request) => {
       if (value === undefined || value === (lobbyData as unknown as Record<string, unknown>)[field]) continue;
       lobbyLog.add('O', `${actorRef}${code}${field === 'declarationMode' ? modeCodes[value as string] : value ? 1 : 0}`);
     }
+    if (newName !== undefined && newName !== lobbyData.name) {
+      lobbyLog.add('R', `${actorRef}${newName}`);
+    }
 
     transaction.update(lobbyRef, { ...updateData, ...lobbyLog.fields() });
   });
@@ -700,13 +725,16 @@ export const updateLobbySettings = onCall(callableOptions, async (request) => {
 export const startLobby = onCall(callableOptions, async (request) => {
   const userId = requireAuth(request);
   const lobbyId = requireString(request.data?.lobbyId, 'lobbyId');
+  // Rematch from a game-over screen: only if the lobby is still on that game (a delayed request
+  // mustn't start a round after everyone went back to the lobby)
+  const fromGameId: unknown = request.data?.fromGameId;
 
   // Check rate limit
   await checkRateLimit(userId, 'lobby:startLobby');
 
   const lobbyRef = db.collection('lobbies').doc(lobbyId);
 
-  const { gameDocId, previousGameId } = await db.runTransaction(async (transaction) => {
+  const { gameDocId, previousGameId, ignored } = await db.runTransaction(async (transaction) => {
     const lobbySnap = await transaction.get(lobbyRef);
 
     if (!lobbySnap.exists) {
@@ -718,6 +746,9 @@ export const startLobby = onCall(callableOptions, async (request) => {
     // Only host can start
     if (lobbyData.createdBy !== userId) {
       throw new HttpsError('permission-denied', 'Only the host can start the game');
+    }
+    if (typeof fromGameId === 'string' && (lobbyData.status !== 'playing' || lobbyData.onGoingGame !== fromGameId)) {
+      return { gameDocId: lobbyData.onGoingGame, previousGameId: null, ignored: true };
     }
 
     let previousGame: string | null = null;
@@ -761,14 +792,14 @@ export const startLobby = onCall(callableOptions, async (request) => {
       ...lobbyLog.fields()
     });
 
-    return { gameDocId: newGameDocId, previousGameId: previousGame };
+    return { gameDocId: newGameDocId, previousGameId: previousGame, ignored: false };
   });
 
   if (previousGameId) {
     await archiveGameById(previousGameId);
   }
 
-  return { success: true, gameDocId };
+  return { success: true, gameDocId, ...(ignored && { ignored: true }) };
 });
 
 // Sends everyone back to the lobby. Anyone can do this once the game is over; only the host
@@ -837,14 +868,16 @@ export const returnToLobby = onCall(callableOptions, async (request) => {
 // - looks again later at lobbies whose game is still running or only just finished
 // Lobbies written before nextCheckAt existed are picked up by an hourly pass (lastActivityAt, or
 // createdAt for the oldest ones); any the hourly pass can't get to are made due right away, so the
-// 15-minute runs keep working through them. Each run spends at most a fixed budget of Firestore
-// requests to stay within the Cloudflare Workers free plan's 50 per run; whatever is left stays
-// due for the next run.
-const REQUEST_BUDGET_PER_RUN = 40;
-// Archiving a lobby: transaction read + commit, then clearing players' pointers: read + commit
-const EXPIRY_COST = 4;
-// A lobby with a game also costs a read of the game and archiving it (3 reads + 1 commit)
-const GAME_EXPIRY_COST = 5;
+// 15-minute runs keep working through them. Runs stay within the Cloudflare Workers free plan's 50
+// requests: idle lobbies without a game are archived together in one transaction (2 requests for
+// up to 40 of them), and lobbies with a game, which take ~9 requests each, share a fixed budget.
+// Whatever doesn't fit stays due for the next run.
+const GAME_LOBBY_BUDGET_PER_RUN = 36;
+// Archiving a lobby with a game: read the game, archive the lobby (read + commit), clear players'
+// pointers (read + commit), archive the game (3 reads + 1 commit)
+const GAME_LOBBY_EXPIRY_COST = 9;
+const BULK_EXPIRY_MAX_LOBBIES = 40;
+const BULK_EXPIRY_MAX_WRITES = 450; // a commit allows 500
 const LIVE_GAME_RECHECK_MS = 60 * 60 * 1000;
 
 const toMillis = (value: unknown): number => {
@@ -870,6 +903,40 @@ const clearCurrentLobbyPointers = async (uids: string[], lobbyId: string): Promi
   });
 };
 
+// Archives idle lobbies that have no game in one transaction (2 requests in all). Each lobby is
+// re-read and left alone if anything happened since `seen` was read (the same test as
+// moveLobbyToDeleted), and players still pointing at an archived lobby have the pointer cleared.
+// Returns the ids archived.
+const expireIdleLobbies = async (seen: Array<{ id: string; data: Lobby }>): Promise<string[]> => {
+  if (seen.length === 0) return [];
+  const lobbyRefs = seen.map(({ id }) => db.collection('lobbies').doc(id));
+  const uids = [...new Set(seen.flatMap(({ data }) => data.players || []))];
+  const userRefs = uids.map(uid => db.collection('users').doc(uid));
+  return db.runTransaction(async (transaction) => {
+    const snaps = await transaction.getAll(...lobbyRefs, ...userRefs);
+    const archived = new Set<string>();
+    snaps.slice(0, seen.length).forEach((snap, i) => {
+      if (!snap.exists) return;
+      const current = snap.data() as Lobby;
+      const before = seen[i].data;
+      const unchanged = current.lastActivityAt === before.lastActivityAt &&
+        current.status === before.status &&
+        current.onGoingGame === before.onGoingGame &&
+        (current.players || []).length === (before.players || []).length;
+      if (!unchanged || current.onGoingGame) return;
+      archiveLobbyInTransaction(transaction, seen[i].id, current);
+      archived.add(seen[i].id);
+    });
+    snaps.slice(seen.length).forEach((snap, i) => {
+      const pointer = snap.data()?.currentLobbyId;
+      if (snap.exists && typeof pointer === 'string' && archived.has(pointer)) {
+        transaction.update(userRefs[i], { currentLobbyId: null, updatedAt: FieldValue.serverTimestamp() });
+      }
+    });
+    return [...archived];
+  });
+};
+
 export const checkInactiveLobbies = onSchedule('every 15 minutes', async () => {
   const now = Date.now();
   const staleCutoff = now - LOBBY_STALE_AFTER_MS;
@@ -891,7 +958,15 @@ export const checkInactiveLobbies = onSchedule('every 15 minutes', async () => {
     batch.update(lobbyDoc.ref, fields);
     batched++;
   };
-  let budget = REQUEST_BUDGET_PER_RUN;
+  let budget = GAME_LOBBY_BUDGET_PER_RUN;
+  const idle: Array<{ id: string; data: Lobby }> = [];
+  let idleWrites = 0;
+  const keepDue = (lobbyDoc: DocumentSnapshot, lobbyData: Lobby): void => {
+    // Not handled this run; a lobby without nextCheckAt becomes due for the next one
+    if ((lobbyData as { nextCheckAt?: number }).nextCheckAt === undefined) {
+      reschedule(lobbyDoc, { nextCheckAt: now });
+    }
+  };
 
   for (const lobbyDoc of candidates) {
     try {
@@ -907,15 +982,23 @@ export const checkInactiveLobbies = onSchedule('every 15 minutes', async () => {
       }
 
       if (lastActivity < expiryCutoff) {
-        const cost = EXPIRY_COST + (lobbyData.onGoingGame ? GAME_EXPIRY_COST : 0);
-        if (budget < cost) {
-          // Out of budget this run; a lobby without nextCheckAt becomes due for the next one
-          if ((lobbyData as { nextCheckAt?: number }).nextCheckAt === undefined) {
-            reschedule(lobbyDoc, { nextCheckAt: now });
+        // No game: archived with the others in one transaction after the loop
+        if (!lobbyData.onGoingGame) {
+          const writes = 2 + (lobbyData.players || []).length;
+          if (idle.length >= BULK_EXPIRY_MAX_LOBBIES || idleWrites + writes > BULK_EXPIRY_MAX_WRITES) {
+            keepDue(lobbyDoc, lobbyData);
+            continue;
           }
+          idle.push({ id: lobbyDoc.id, data: lobbyData });
+          idleWrites += writes;
           continue;
         }
-        budget -= cost;
+
+        if (budget < GAME_LOBBY_EXPIRY_COST) {
+          keepDue(lobbyDoc, lobbyData);
+          continue;
+        }
+        budget -= GAME_LOBBY_EXPIRY_COST;
 
         if (lobbyData.status === 'playing' && lobbyData.onGoingGame) {
           const gameSnap = await db.collection('games').doc(lobbyData.onGoingGame).get();
@@ -926,7 +1009,11 @@ export const checkInactiveLobbies = onSchedule('every 15 minutes', async () => {
               reschedule(lobbyDoc, { nextCheckAt: now + LIVE_GAME_RECHECK_MS });
               continue;
             }
-            lastActivity = Math.max(lastActivity, toMillis(game.lastActivityAt));
+            // A game that ended because everyone left (abandoned) isn't player activity: its
+            // lastActivityAt is when the cleanup forfeited it
+            if (game.endReason !== 'abandoned') {
+              lastActivity = Math.max(lastActivity, toMillis(game.lastActivityAt));
+            }
             if (lastActivity >= expiryCutoff) {
               reschedule(lobbyDoc, { nextCheckAt: lastActivity + LOBBY_EXPIRE_AFTER_MS });
               continue;
@@ -950,6 +1037,19 @@ export const checkInactiveLobbies = onSchedule('every 15 minutes', async () => {
       reschedule(lobbyDoc, fields);
     } catch (error) {
       console.error(`Failed to clean up lobby ${lobbyDoc.id}:`, error);
+    }
+  }
+
+  if (idle.length > 0) {
+    try {
+      const archived = await expireIdleLobbies(idle);
+      if (archived.length > 0) console.log(`Expired ${archived.length} idle lobbies after 24h of inactivity: ${archived.join(', ')}`);
+    } catch (error) {
+      console.error('Failed to expire idle lobbies:', error);
+      for (const { id, data } of idle) {
+        const lobbyDoc = candidates.find(doc => doc.id === id);
+        if (lobbyDoc) keepDue(lobbyDoc, data);
+      }
     }
   }
 

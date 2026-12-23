@@ -7,6 +7,7 @@ import * as handlers from '../functions/src/index';
 import { configureFirestore } from './firestore';
 import { serviceAccountTokenSource, type ServiceAccount } from './auth';
 import { handleCallable } from './callable';
+import { setRateLimiter } from '../functions/src/rateLimiter';
 import type { CallableFunction } from './shims/firebase-functions/v2/https';
 import type { ScheduleFunction } from './shims/firebase-functions/v2/scheduler';
 
@@ -18,7 +19,11 @@ export interface Env {
   /** Local development only: host:port of the Firestore / Auth emulators */
   FIRESTORE_EMULATOR_HOST?: string;
   FIREBASE_AUTH_EMULATOR_HOST?: string;
+  // Rate limiting bindings (wrangler.jsonc "ratelimits"): RATE_LIMIT_<n> allows n calls per minute
+  [rateLimit: `RATE_LIMIT_${number}`]: RateLimitBinding | undefined;
 }
+
+interface RateLimitBinding { limit(options: { key: string }): Promise<{ success: boolean }> }
 
 interface ScheduledController { cron: string; scheduledTime: number }
 interface ExecutionContext { waitUntil(promise: Promise<unknown>): void }
@@ -51,6 +56,14 @@ const configure = (env: Env): void => {
       getAccessToken: serviceAccountTokenSource(account, 'https://www.googleapis.com/auth/datastore'),
     });
   }
+  // Count calls with Cloudflare's rate limiting instead of a Firestore transaction per call.
+  // Rules without a matching binding fall back to the Firestore check.
+  setRateLimiter(async (key, config) => {
+    if (config.windowMs !== 60_000) return undefined;
+    const binding = env[`RATE_LIMIT_${config.maxRequests}`];
+    if (!binding) return undefined;
+    return (await binding.limit({ key })).success;
+  });
   configured = true;
 };
 

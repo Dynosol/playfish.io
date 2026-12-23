@@ -285,10 +285,15 @@ const loadGame = async (transaction: Transaction, gameRef: DocumentReference): P
   return { id: gameSnap.id, ...gameSnap.data() } as Game;
 };
 
-// While a player has left the game is paused; only an inactive player making a move may resume it.
+// While a player has left the game is paused; only an inactive player making a move (within their
+// 60 seconds) may resume it.
 const assertNotPaused = (game: Game, playerId: string): void => {
-  if (game.leftPlayer && (game.leftPlayer.reason !== 'inactive' || game.leftPlayer.odId !== playerId)) {
+  if (!game.leftPlayer) return;
+  if (game.leftPlayer.reason !== 'inactive' || game.leftPlayer.odId !== playerId) {
     throw new HttpsError('failed-precondition', 'Game is paused - a player has left');
+  }
+  if (Date.now() - game.leftPlayer.odAt >= LEAVE_TIMEOUT_SECONDS * 1000) {
+    throw new HttpsError('failed-precondition', 'Your time to return has run out');
   }
 };
 
@@ -319,8 +324,9 @@ export const withDeadline = (game: Game, update: Record<string, unknown>): Recor
 };
 
 // Reads the game's lobby (call before any transaction writes) and returns a function that credits
-// a win to it in the same transaction. Room codes get reused, so the win only counts if the lobby
-// is still the one this game was played in (matching uuid; older lobbies used their id instead).
+// a win to it in the same transaction. The win only counts if the lobby is still the one this game
+// was played in (matching uuid, since room codes get reused; older lobbies used their id instead)
+// and this is still its current game (a detached old game can't score for a later round).
 const prepareLobbyWin = async (transaction: Transaction, game: Game): Promise<(winner: Team | null) => void> => {
   const lobbyRef = db.collection('lobbies').doc(game.gameId);
   const lobbySnap = await transaction.get(lobbyRef);
@@ -328,6 +334,7 @@ const prepareLobbyWin = async (transaction: Transaction, game: Game): Promise<(w
     if (winner === null || !lobbySnap.exists) return; // tie, or the lobby is gone
     const currentUuid = lobbySnap.data()?.uuid || game.gameId;
     if (game.lobbyUuid && currentUuid !== game.lobbyUuid) return;
+    if (lobbySnap.data()?.onGoingGame !== game.id) return;
     transaction.update(lobbyRef, { [`historicalScores.${winner}`]: FieldValue.increment(1) });
   };
 };
@@ -407,7 +414,9 @@ export const endGameByForfeit = async (
       leftPlayer: null,
       declarePhase: null,
       challengePhase: null,
-      lastActivityAt: Date.now()
+      // A player-triggered forfeit is activity; an automatic abandonment isn't (nobody was there),
+      // so it doesn't restart the lobby's 24h expiry clock
+      ...(reason === 'forfeit' && { lastActivityAt: Date.now() })
     }));
     return { status: 'ended' as const };
   });
@@ -743,6 +752,7 @@ export const selectDeclarationHalfSuit = onCall(callableOptions, async (request)
     if (game.declarePhase.declareeId !== declareeId) {
       throw new HttpsError('permission-denied', 'You are not the active declaree');
     }
+    assertNotPaused(game, declareeId);
     if (game.declarePhase.selectedHalfSuit) {
       throw new HttpsError('failed-precondition', 'Half suit has already been selected');
     }
@@ -784,6 +794,7 @@ export const selectDeclarationTeam = onCall(callableOptions, async (request) => 
     if (game.declarePhase.declareeId !== declareeId) {
       throw new HttpsError('permission-denied', 'You are not the active declaree');
     }
+    assertNotPaused(game, declareeId);
     if (!game.declarePhase.selectedHalfSuit) {
       throw new HttpsError('failed-precondition', 'Half suit must be selected first');
     }
@@ -830,6 +841,7 @@ export const finishDeclaration = onCall(callableOptions, async (request) => {
     if (!phase?.active || phase.declareeId !== declareeId) {
       throw new HttpsError('failed-precondition', 'You are not the active declaree');
     }
+    assertNotPaused(game, declareeId);
     if (game.gameOver) {
       throw new HttpsError('failed-precondition', 'Game is already over');
     }
@@ -922,7 +934,8 @@ export const finishDeclaration = onCall(callableOptions, async (request) => {
       declarations: [...game.declarations, declaration],
       declarePhase: null,
       challengePhase: null, // Clear challenge phase after declaration completes
-      turnActed: false, // Reset for next turn
+      // turnActed is left as is: declaring on your turn counts as acting (startDeclaration set it),
+      // and a challenge resolved before the team on turn acted leaves them still not having acted
       gameOver,
       lastActivityAt: Date.now(),
       ...(resumesInactivePlayer(game, declareeId) && { leftPlayer: null })

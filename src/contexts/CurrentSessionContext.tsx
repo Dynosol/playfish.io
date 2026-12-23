@@ -25,45 +25,29 @@ export const CurrentSessionProvider: React.FC<{ children: React.ReactNode }> = (
   const { user } = useAuth();
   const { userDoc, loading: userDocLoading } = useUserDocument();
   const uid = user?.uid;
-  const [currentLobby, setCurrentLobby] = useState<Lobby | null>(null);
-  const [currentGame, setCurrentGame] = useState<Game | null>(null);
-  const [lobbyLoading, setLobbyLoading] = useState(false);
-  const [gameLoading, setGameLoading] = useState(false);
-
-  // Subscribe to lobby based on userDoc.currentLobbyId
+  // Results are stored with the id they belong to, so "still loading" is derived during render:
+  // there's never a render where the user doc has loaded but their lobby looks empty (which
+  // could make a lobby page auto-join someone who's already in another lobby).
+  const currentLobbyId = userDoc?.currentLobbyId ?? null;
+  const [lobbyState, setLobbyState] = useState<{ id: string; lobby: Lobby | null } | null>(null);
   useEffect(() => {
-    if (!userDoc?.currentLobbyId) {
-      setCurrentLobby(null);
-      setLobbyLoading(false);
-      return;
-    }
-
-    setLobbyLoading(true);
-    const unsubscribe = subscribeToLobby(userDoc.currentLobbyId, (lobby) => {
+    if (!currentLobbyId || !uid) return;
+    return subscribeToLobby(currentLobbyId, (lobby) => {
       // Ignore a stale pointer to a lobby the user is no longer part of
-      setCurrentLobby(lobby && uid && lobby.players.includes(uid) ? lobby : null);
-      setLobbyLoading(false);
+      setLobbyState({ id: currentLobbyId, lobby: lobby && lobby.players.includes(uid) ? lobby : null });
     });
+  }, [currentLobbyId, uid]);
+  const currentLobby = currentLobbyId && lobbyState?.id === currentLobbyId ? lobbyState.lobby : null;
+  const lobbyLoading = !!currentLobbyId && lobbyState?.id !== currentLobbyId;
 
-    return unsubscribe;
-  }, [userDoc?.currentLobbyId, uid]);
-
-  // Subscribe to game based on currentLobby.onGoingGame
+  const currentGameId = currentLobby?.onGoingGame ?? null;
+  const [gameState, setGameState] = useState<{ id: string; game: Game | null } | null>(null);
   useEffect(() => {
-    if (!currentLobby?.onGoingGame) {
-      setCurrentGame(null);
-      setGameLoading(false);
-      return;
-    }
-
-    setGameLoading(true);
-    const unsubscribe = subscribeToGame(currentLobby.onGoingGame, (game) => {
-      setCurrentGame(game);
-      setGameLoading(false);
-    });
-
-    return unsubscribe;
-  }, [currentLobby?.onGoingGame]);
+    if (!currentGameId) return;
+    return subscribeToGame(currentGameId, (game) => setGameState({ id: currentGameId, game }));
+  }, [currentGameId]);
+  const currentGame = currentGameId && gameState?.id === currentGameId ? gameState.game : null;
+  const gameLoading = !!currentGameId && gameState?.id !== currentGameId;
 
   const loading = userDocLoading || lobbyLoading || gameLoading;
 

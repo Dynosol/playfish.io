@@ -1,6 +1,9 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Crown, AlertCircle } from 'lucide-react';
+import { Crown, AlertCircle, Check } from 'lucide-react';
+import pencilIcon from '@/assets/pencil.png';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { useAuth } from '../contexts/AuthContext';
 import { useCurrentSession } from '../contexts/CurrentSessionContext';
 import SEO from '@/components/SEO';
@@ -22,6 +25,9 @@ import TeamPanel from '@/components/lobby/TeamPanel';
 import LobbyControls from '@/components/lobby/LobbyControls';
 import ConfirmationModal from '@/components/ui/ConfirmationModal';
 
+// Same limit the server enforces (MAX_LOBBY_NAME_LENGTH in functions/src/handlers/lobby.ts)
+const MAX_LOBBY_NAME_LENGTH = 30;
+
 const LobbyPage: React.FC = () => {
   const { gameId } = useParams<{ gameId: string }>();
   const { user } = useAuth();
@@ -32,7 +38,15 @@ const LobbyPage: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [newLobbyName, setNewLobbyName] = useState('');
+  const [savingName, setSavingName] = useState(false);
+  // Team changes are shown the moment they're clicked, before the server confirms them, and rolled
+  // back if it refuses. Each override is dropped once the lobby update reflects it (or, once
+  // confirmed, at the next lobby update), so the screen can never drift from the real lobby.
+  const [teamOverrides, setTeamOverrides] = useState<Record<string, { team: 0 | 1 | null; confirmed: boolean }>>({});
   const isLeavingRef = useRef(false);
+  const autoJoinDecidedRef = useRef(false);
   const navigate = useNavigate();
 
   useEffect(() => { logPageView('Lobby', gameId); }, [gameId]);
@@ -70,10 +84,10 @@ const LobbyPage: React.FC = () => {
   useEffect(() => {
     if (!lobby || !gameId || !user) return;
 
-    if (lobby.status === 'playing' && lobby.players.includes(user.uid)) {
+    if (lobby.status === 'playing' && lobby.onGoingGame && lobby.players.includes(user.uid)) {
       navigate(`/game/${gameId}`);
     }
-  }, [lobby?.status, lobby?.players, user, gameId, navigate]);
+  }, [lobby?.status, lobby?.onGoingGame, lobby?.players, user, gameId, navigate]);
 
   useEffect(() => {
     // Wait until we know which lobby the user is already in before auto-joining this one
@@ -83,6 +97,11 @@ const LobbyPage: React.FC = () => {
       setHasJoined(true);
       return;
     }
+
+    // Auto-join is decided once, on arrival. Someone who came to watch (e.g. spectating a game
+    // that later returns to the lobby) is never pulled in as a player.
+    if (autoJoinDecidedRef.current) return;
+    autoJoinDecidedRef.current = true;
 
     // Don't auto-join if user is already in a DIFFERENT lobby or game
     if (userCurrentLobby && userCurrentLobby.id !== gameId) {
@@ -150,11 +169,52 @@ const LobbyPage: React.FC = () => {
     }
   };
 
+  // Drop overrides the lobby now reflects, and confirmed ones once a newer lobby update arrives
+  useEffect(() => {
+    if (!lobby) return;
+    setTeamOverrides(current => {
+      const entries = Object.entries(current);
+      const kept = entries.filter(([playerId, override]) => !override.confirmed && lobby.teams[playerId] !== override.team);
+      return kept.length === entries.length ? current : Object.fromEntries(kept);
+    });
+  }, [lobby]);
+
+  // The lobby as shown: the real lobby with any pending team changes on top
+  const shownLobby: Lobby | null = lobby && Object.keys(teamOverrides).length > 0
+    ? {
+        ...lobby,
+        teams: {
+          ...lobby.teams,
+          ...Object.fromEntries(Object.entries(teamOverrides)
+            .filter(([playerId]) => lobby.players.includes(playerId))
+            .map(([playerId, override]) => [playerId, override.team]))
+        }
+      }
+    : lobby;
+
+  // Shows a team change immediately, then confirms it with the server (or rolls it back)
+  const applyTeamChange = async (playerId: string, team: 0 | 1 | null, request: () => Promise<void>) => {
+    setTeamOverrides(current => ({ ...current, [playerId]: { team, confirmed: false } }));
+    try {
+      await request();
+      setTeamOverrides(current => (current[playerId]?.team === team
+        ? { ...current, [playerId]: { team, confirmed: true } }
+        : current));
+    } catch (error) {
+      setTeamOverrides(current => {
+        const next = { ...current };
+        if (next[playerId]?.team === team) delete next[playerId];
+        return next;
+      });
+      throw error;
+    }
+  };
+
   const handleJoinTeam = async (team: 0 | 1) => {
     if (!gameId || !user) return;
 
     try {
-      await joinTeam(gameId, team);
+      await applyTeamChange(user.uid, team, () => joinTeam(gameId, team));
       logTeamJoined({ lobbyId: gameId, team });
     } catch (error) {
       console.error('Failed to join team:', error);
@@ -165,7 +225,7 @@ const LobbyPage: React.FC = () => {
     if (!gameId || !user) return;
 
     try {
-      await leaveTeam(gameId);
+      await applyTeamChange(user.uid, null, () => leaveTeam(gameId));
       logTeamLeft(gameId);
     } catch (error) {
       console.error('Failed to leave team:', error);
@@ -173,10 +233,12 @@ const LobbyPage: React.FC = () => {
   };
 
   const handleSwapTeam = async (playerId: string) => {
-    if (!gameId || !lobby || lobby.createdBy !== user?.uid) return;
+    if (!gameId || !shownLobby || shownLobby.createdBy !== user?.uid) return;
 
+    const currentTeam = shownLobby.teams[playerId];
+    if (currentTeam !== 0 && currentTeam !== 1) return;
     try {
-      await swapPlayerTeam(gameId, playerId);
+      await applyTeamChange(playerId, currentTeam === 0 ? 1 : 0, () => swapPlayerTeam(gameId, playerId));
       logTeamSwapped(gameId);
     } catch (error) {
       console.error('Failed to swap team:', error);
@@ -191,6 +253,31 @@ const LobbyPage: React.FC = () => {
       logTeamsRandomized(gameId);
     } catch (error) {
       console.error('Failed to randomize teams:', error);
+    }
+  };
+
+  // The host renames the lobby the same way users rename themselves: click the name or the pencil
+  const startEditingLobbyName = () => {
+    setNewLobbyName(lobby?.name ?? '');
+    setIsEditingName(true);
+  };
+
+  const handleSaveLobbyName = async () => {
+    if (!gameId || !lobby || lobby.createdBy !== user?.uid) return;
+    const name = newLobbyName.trim();
+    if (name.length === 0 || name.length > MAX_LOBBY_NAME_LENGTH) return;
+    if (name === lobby.name) {
+      setIsEditingName(false);
+      return;
+    }
+    setSavingName(true);
+    try {
+      await updateLobbySettings(gameId, { name });
+      setIsEditingName(false);
+    } catch (error) {
+      console.error('Failed to rename lobby:', error);
+    } finally {
+      setSavingName(false);
     }
   };
 
@@ -261,11 +348,13 @@ const LobbyPage: React.FC = () => {
   };
 
   const getTeamPlayers = (team: 0 | 1 | null): string[] => {
+    const lobby = shownLobby;
     if (!lobby) return [];
     return lobby.players.filter(playerId => lobby.teams[playerId] === team);
   };
 
   const getUnassignedPlayers = (): string[] => {
+    const lobby = shownLobby;
     if (!lobby) return [];
     return lobby.players.filter(playerId => lobby.teams[playerId] === null);
   };
@@ -306,9 +395,9 @@ const LobbyPage: React.FC = () => {
   const team0Players = getTeamPlayers(0);
   const team1Players = getTeamPlayers(1);
   const unassignedPlayers = getUnassignedPlayers();
-  const teamsEven = areTeamsEven(lobby);
+  const teamsEven = areTeamsEven(shownLobby ?? lobby);
   const isHost = lobby.createdBy === user?.uid;
-  const userTeam = user ? lobby.teams[user.uid] : null;
+  const userTeam = user ? (shownLobby ?? lobby).teams[user.uid] : null;
   // Only show "in active game elsewhere" if user's current lobby is playing AND it's a different lobby
   const isInActiveGameElsewhere = userCurrentLobby?.status === 'playing' && userCurrentLobby?.id !== gameId;
   const isInThisLobby = user && lobby.players.includes(user.uid);
@@ -360,7 +449,73 @@ const LobbyPage: React.FC = () => {
               <div className="space-y-2 sm:space-y-3">
                 {/* Lobby Header - Centered */}
                 <div className="text-center pb-2 sm:pb-3 border-b border-gray-200 bg-white p-3 sm:p-4 rounded shadow">
-                  <h1 className="text-xl sm:text-2xl"><span className="font-normal">Lobby name: </span><span className="font-semibold">{lobby.name}</span></h1>
+                  <h1 className="text-xl sm:text-2xl">
+                    <span className="font-normal">Lobby name: </span>
+                    {isHost && isEditingName ? (
+                      <span className="inline-flex items-center gap-1 align-middle">
+                        <TooltipProvider>
+                          <Tooltip open={newLobbyName.trim().length > MAX_LOBBY_NAME_LENGTH}>
+                            <TooltipTrigger asChild>
+                              <input
+                                value={newLobbyName}
+                                onChange={(e) => setNewLobbyName(e.target.value)}
+                                className={cn(
+                                  "border-b bg-transparent outline-none font-semibold w-48 text-center",
+                                  newLobbyName.trim().length > MAX_LOBBY_NAME_LENGTH ? "border-red-500" : "border-gray-400"
+                                )}
+                                maxLength={MAX_LOBBY_NAME_LENGTH + 5}
+                                autoFocus
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && newLobbyName.trim().length <= MAX_LOBBY_NAME_LENGTH) handleSaveLobbyName();
+                                  if (e.key === 'Escape') setIsEditingName(false);
+                                }}
+                                disabled={savingName}
+                              />
+                            </TooltipTrigger>
+                            <TooltipContent side="bottom" className="bg-red-500 text-white">
+                              <p>Choose a shorter name!</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                          onClick={handleSaveLobbyName}
+                          disabled={savingName || newLobbyName.trim().length === 0 || newLobbyName.trim().length > MAX_LOBBY_NAME_LENGTH}
+                        >
+                          <Check className="h-4 w-4" />
+                        </Button>
+                      </span>
+                    ) : isHost ? (
+                      <>
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          className="font-semibold cursor-pointer"
+                          onClick={startEditingLobbyName}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              startEditingLobbyName();
+                            }
+                          }}
+                        >
+                          {lobby.name}
+                        </span>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 ml-1 align-middle text-muted-foreground hover:text-foreground"
+                          onClick={startEditingLobbyName}
+                        >
+                          <img src={pencilIcon} alt="Edit" className="h-4 w-4" />
+                        </Button>
+                      </>
+                    ) : (
+                      <span className="font-semibold">{lobby.name}</span>
+                    )}
+                  </h1>
                   {(historicalScores[0] > 0 || historicalScores[1] > 0) && (
                     <div className="mt-2 inline-block bg-white px-4 py-2 rounded shadow-sm text-2xl font-bold">
                       Score: <span style={{ color: colors.red }}>{historicalScores[0]}</span>
@@ -376,7 +531,7 @@ const LobbyPage: React.FC = () => {
                     <TeamPanel
                       team={0}
                       teamPlayers={team0Players}
-                      lobby={lobby}
+                      lobby={shownLobby ?? lobby}
                       userId={user?.uid}
                       userTeam={userTeam}
                       isHost={isHost}
@@ -389,7 +544,7 @@ const LobbyPage: React.FC = () => {
                     <TeamPanel
                       team={1}
                       teamPlayers={team1Players}
-                      lobby={lobby}
+                      lobby={shownLobby ?? lobby}
                       userId={user?.uid}
                       userTeam={userTeam}
                       isHost={isHost}

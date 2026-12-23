@@ -112,7 +112,8 @@ const GamePage: React.FC = () => {
   const [sortMethod, setSortMethod] = useState<SortMethod>('suit_rank_asc');
   const [toast, setToast] = useState<{ message: string; visible: boolean }>({ message: '', visible: false });
   const [leaveCountdown, setLeaveCountdown] = useState<number | null>(null);
-  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  // The game the leave confirmation was opened for (it must not carry over to a rematch)
+  const [leaveConfirmGameId, setLeaveConfirmGameId] = useState<string | null>(null);
   const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1024);
   const [showChallengeDialog, setShowChallengeDialog] = useState(false);
   const [challengeTimeRemaining, setChallengeTimeRemaining] = useState(CHALLENGE_TIMEOUT_SECONDS);
@@ -234,6 +235,13 @@ const GamePage: React.FC = () => {
       return;
     }
     if (!onGoingGameId) {
+      // A lobby marked as playing with no game would bounce between pages: put it back to waiting
+      if (lobby.status === 'playing' && isLobbyMember && !repairedLobbyRef.current) {
+        repairedLobbyRef.current = true;
+        returnToLobby(gameId).catch(error => console.error('Failed to reset lobby:', error))
+          .finally(() => navigate(`/lobby/${gameId}`, { replace: true }));
+        return;
+      }
       navigate(`/lobby/${gameId}`, { replace: true });
       return;
     }
@@ -363,10 +371,6 @@ const GamePage: React.FC = () => {
     if (game.playerHands) return game.playerHands[user.uid] ?? EMPTY_HAND;
     return privateHand?.gameId === game.id ? privateHand.cards : EMPTY_HAND;
   }, [game, isPlayer, user, privateHand]);
-
-  // Check if player has cards in the challenged half-suit (for declare button)
-  const challengedHalfSuit = game?.challengePhase?.selectedHalfSuit;
-  const hasCardsInChallengedHalfSuit = !!challengedHalfSuit && serverPlayerHand.some(card => card.halfSuit === challengedHalfSuit);
 
   // Keep the locally arranged hand, but pick up any cards gained or lost
   useEffect(() => {
@@ -653,7 +657,7 @@ const GamePage: React.FC = () => {
   const handleReplay = async () => {
     if (!gameId || !isHost) return;
     try {
-      await replayGame(gameId);
+      await replayGame(gameId, game.id);
       logReplayStarted();
     } catch (error) {
       console.error('Failed to replay game:', error);
@@ -918,7 +922,7 @@ const GamePage: React.FC = () => {
             hasLeftPlayer={!!game.leftPlayer}
             canChallenge={canChallenge}
             canDeclare={canDeclare}
-            onLeaveGame={() => setShowLeaveConfirm(true)}
+            onLeaveGame={() => setLeaveConfirmGameId(game.id)}
             onReturnToLobby={handleReturnToLobby}
             onDeclare={handleDeclare}
             onChallenge={() => setShowChallengeDialog(true)}
@@ -950,7 +954,7 @@ const GamePage: React.FC = () => {
             isGameOver={isGameOver}
             isDeclaring={isDeclaring}
             declareError={declareError}
-            onLeaveGame={() => setShowLeaveConfirm(true)}
+            onLeaveGame={() => setLeaveConfirmGameId(game.id)}
             onReturnToLobby={handleReturnToLobby}
             onDeclare={handleDeclare}
             onChallenge={() => setShowChallengeDialog(true)}
@@ -1001,15 +1005,15 @@ const GamePage: React.FC = () => {
 
       {/* Leave Confirmation Modal */}
       <ConfirmationModal
-        isOpen={showLeaveConfirm}
+        isOpen={leaveConfirmGameId === game.id}
         title="Leave Game?"
         message={`Are you sure you want to leave this game? Your team will forfeit if no one returns within ${LEAVE_TIMEOUT_SECONDS} seconds.`}
         confirmLabel="Leave"
         onConfirm={() => {
-          setShowLeaveConfirm(false);
-          handleLeaveGame();
+          setLeaveConfirmGameId(null);
+          if (leaveConfirmGameId === game.id) handleLeaveGame();
         }}
-        onCancel={() => setShowLeaveConfirm(false)}
+        onCancel={() => setLeaveConfirmGameId(null)}
       />
 
       {/* Challenge Half-Suit Selection Dialog */}
@@ -1022,13 +1026,14 @@ const GamePage: React.FC = () => {
       )}
 
       {/* Challenge Response Popup for challenged team members */}
-      {isInChallengePhase && isChallengedTeam && !challengerMustDeclare && game?.challengePhase && myResponse === null && (
+      {/* Hidden once a teammate has started declaring: nobody else can respond then */}
+      {isInChallengePhase && isChallengedTeam && !challengerMustDeclare && !isInDeclarePhase && game?.challengePhase && !game.challengePhase.declareRaceWinner && myResponse === null && (
         <ChallengeResponsePopup
           challengePhase={game.challengePhase}
           challengerName={getUsername(game.challengePhase.challengerId)}
           myResponse={myResponse}
           timeRemaining={challengeTimeRemaining}
-          canDeclare={hasCardsInChallengedHalfSuit}
+          canDeclare={isPlayerAlive(game, user.uid)} /* any player with cards may answer (as the server allows) */
           onPass={() => handleRespondToChallenge('pass')}
           onDeclare={() => handleRespondToChallenge('declare')}
         />

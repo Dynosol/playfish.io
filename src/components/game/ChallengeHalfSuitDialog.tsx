@@ -27,14 +27,14 @@ const ChallengeHalfSuitDialog: React.FC<ChallengeHalfSuitDialogProps> = ({
 
   return (
     <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center">
-      <div className="w-80 bg-white rounded-lg shadow-xl overflow-hidden flex flex-col">
+      <div className="w-80 max-h-[calc(100dvh-2rem)] bg-white rounded-lg shadow-xl overflow-hidden flex flex-col">
         {/* Header */}
         <div className="px-4 py-3" style={{ backgroundColor: colors.amber }}>
           <h2 className="text-white font-semibold">CHALLENGE</h2>
         </div>
 
         {/* Content */}
-        <div className="p-4 space-y-3">
+        <div className="p-4 space-y-3 overflow-y-auto min-h-0">
           <p className="text-sm text-gray-600">
             Select a half-suit to challenge the opponent to declare:
           </p>

@@ -27,14 +27,14 @@ const SelectTeammateDialog: React.FC<SelectTeammateDialogProps> = ({
 }) => {
   return (
     <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center">
-      <div className="w-80 bg-white rounded-lg shadow-xl overflow-hidden flex flex-col">
+      <div className="w-80 max-h-[calc(100dvh-2rem)] bg-white rounded-lg shadow-xl overflow-hidden flex flex-col">
         {/* Header */}
         <div className="bg-gray-700 px-4 py-3">
           <h2 className="text-white font-semibold">PASS TURN TO {passToOpponent ? 'OPPONENT' : 'TEAMMATE'}</h2>
         </div>
 
         {/* Content */}
-        <div className="p-4 space-y-2">
+        <div className="p-4 space-y-2 overflow-y-auto min-h-0">
           <p className="text-sm text-gray-600 mb-3">You have no cards. Choose {passToOpponent ? 'an opponent' : 'a teammate'} to pass the turn to:</p>
 
           {teammates.map((playerId) => {

@@ -185,6 +185,7 @@ export const randomizeTeams = async (lobbyId: string): Promise<void> => {
 export const updateLobbySettings = async (
   lobbyId: string,
   settings: {
+    name?: string;
     challengeMode?: boolean;
     bluffQuestions?: boolean;
     declarationMode?: 'own-turn' | 'team-turn' | 'anytime';
@@ -204,6 +205,8 @@ export const returnToLobby = async (lobbyId: string, gameDocId?: string): Promis
   await callReturnToLobby({ lobbyId, ...(gameDocId && { gameDocId }) });
 };
 
-// The host can start a rematch from the game-over screen
-export const replayGame = startLobby;
+// The host can start a rematch from the game-over screen; ignored if the lobby has moved on from that game
+export const replayGame = async (lobbyId: string, fromGameId: string): Promise<void> => {
+  await callStartLobby({ lobbyId, fromGameId });
+};
 
