@@ -1,0 +1,29 @@
+{
+  "name": "fish",
+  "main": "worker/index.ts",
+  "compatibility_date": "2025-12-22",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Only API calls run the Worker script; everything else is served as a static asset
+    "run_worker_first": ["/api/*"]
+  },
+  // functions/src runs here unchanged: these point its Firebase imports at Worker-compatible shims
+  "alias": {
+    "firebase-admin": "./worker/shims/firebase-admin/index.ts",
+    "firebase-admin/firestore": "./worker/shims/firebase-admin/firestore.ts",
+    "firebase-functions/v2": "./worker/shims/firebase-functions/v2/index.ts",
+    "firebase-functions/v2/https": "./worker/shims/firebase-functions/v2/https.ts",
+    "firebase-functions/v2/scheduler": "./worker/shims/firebase-functions/v2/scheduler.ts",
+    "crypto": "./worker/shims/crypto.ts"
+  },
+  "triggers": {
+    // One per onSchedule() in functions/src, as cronForSchedule() in worker/index.ts maps them
+    "crons": ["*/5 * * * *", "*/15 * * * *"]
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "fish2-7f7d2"
+  }
+  // Secret (wrangler secret put FIREBASE_SERVICE_ACCOUNT): the Firebase service account key JSON
+}

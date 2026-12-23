@@ -1,0 +1,27 @@
+{
+  // Typechecks the Worker together with functions/src, resolving firebase-admin and
+  // firebase-functions to ./shims exactly as wrangler.jsonc's "alias" does when bundling.
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "lib": ["es2022", "webworker"],
+    "types": [],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "noUnusedLocals": true,
+    "noImplicitReturns": true,
+    "baseUrl": ".",
+    "paths": {
+      "firebase-admin": ["./shims/firebase-admin/index.ts"],
+      "firebase-admin/firestore": ["./shims/firebase-admin/firestore.ts"],
+      "firebase-functions/v2": ["./shims/firebase-functions/v2/index.ts"],
+      "firebase-functions/v2/https": ["./shims/firebase-functions/v2/https.ts"],
+      "firebase-functions/v2/scheduler": ["./shims/firebase-functions/v2/scheduler.ts"],
+      "crypto": ["./shims/crypto.ts"]
+    }
+  },
+  "include": ["./**/*.ts", "../functions/src/**/*.ts"]
+}

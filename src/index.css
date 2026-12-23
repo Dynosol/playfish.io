@@ -1,0 +1,86 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Design System CSS Variables
+ *
+ * Allowed colors: black, white, gray-{50-900}, red-{500,600}, blue-{500,600}, green-{500,600}, amber-500
+ * Allowed font sizes: xs (12px), sm (14px), base (16px), lg (18px), xl (20px), 2xl (24px)
+ * Allowed font weights: normal (400), medium (500), semibold (600)
+ */
+
+@layer base {
+  :root {
+    /* Core colors mapped to gray scale */
+    --background: 0 0% 100%;
+    --foreground: 220 13% 5%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 220 13% 5%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 220 13% 5%;
+
+    --primary: 220 13% 5%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 220 13% 96%;
+    --secondary-foreground: 220 13% 5%;
+
+    --muted: 220 13% 96%;
+    --muted-foreground: 220 9% 46%;
+
+    --accent: 220 13% 96%;
+    --accent-foreground: 220 13% 5%;
+
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 13% 91%;
+    --input: 220 13% 91%;
+    --ring: 220 13% 5%;
+
+    --radius: 0;
+  }
+
+  .dark {
+    --background: 220 13% 5%;
+    --foreground: 0 0% 100%;
+
+    --card: 220 13% 5%;
+    --card-foreground: 0 0% 100%;
+
+    --popover: 220 13% 5%;
+    --popover-foreground: 0 0% 100%;
+
+    --primary: 0 0% 100%;
+    --primary-foreground: 220 13% 5%;
+
+    --secondary: 220 13% 15%;
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 220 13% 15%;
+    --muted-foreground: 220 9% 65%;
+
+    --accent: 220 13% 15%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 62% 30%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 13% 15%;
+    --input: 220 13% 15%;
+    --ring: 220 13% 84%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: Arial, sans-serif;
+  }
+}

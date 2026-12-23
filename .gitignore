@@ -1,0 +1,54 @@
+# Dependencies
+node_modules
+
+# Build output
+dist
+dist-ssr
+functions/lib/
+.wrangler/
+.firebase/
+
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Environment and secrets (the VITE_FIREBASE_* web config is public, but keep local values local;
+# see .env.example). Never commit service-account keys.
+.env
+.env.*
+!.env.example
+*.local
+.dev.vars*
+*-firebase-adminsdk-*.json
+service-account*.json
+
+# Data exported by functions/scripts/export-logs.js (contains player data)
+exports/
+
+# Editor / OS / assistant files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.claude/
+*CLAUDE*
+claude.md
+
+# Root-level design source images (the README header is the one exception)
+/*.png
+/*.svg
+/*.jpg
+!/readme-header.png
+
+# RL training experiments (not ready for production)
+training/
